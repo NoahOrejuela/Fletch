@@ -4,6 +4,7 @@ import json
 import re
 import threading
 import unittest
+from pathlib import Path
 
 from fletch import bench, config
 from fletch.cli import main
@@ -152,7 +153,7 @@ class Diagnostics(OperatorCase):
         t = bench.run_trial(sc, op, lambda: model, "staged", self.state, 48_000)
         self.assertTrue(t.record.endswith(".json"))
         from fletch.cli import show
-        text = show(json.loads(open(t.record, encoding="utf-8").read()))
+        text = show(json.loads(Path(t.record).read_text(encoding="utf-8")))
         for expected in ("== stage 1: triage", "call   read_log", "said   Reading the log first.",
                          "report rejected by review", "names no record", "== final report"):
             self.assertIn(expected, text)

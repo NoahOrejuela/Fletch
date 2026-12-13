@@ -7,11 +7,12 @@
     lebel status --control FILE [--json]
     lebel stop --control FILE
     lebel report LOG [LOG...] [--json] [--since TS] [--top N]
+    lebel verify LOG [LOG...] [--json]                   check the telemetry hash chain (rotated files first)
     lebel version
 
 HIVE is a folder of profile *.toml files with an optional hive.toml, or one profile file.
-Exit codes: 0 done, 1 findings (lint errors; lint warnings with --strict), 2 a mistake in what you gave it,
-3 a failure while running.
+Exit codes: 0 done, 1 findings (lint errors; lint warnings with --strict; a broken chain), 2 a mistake in what you
+gave it, 3 a failure while running.
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from .hive import Supervisor, launch, read_state, stop_hive
 from .lint import format_findings, lint
 from .profile import Hive, ProfileError, load_hive
 from .report import format_report, summarize
+from .telemetry import verify
 
 TEMPLATES = Path(__file__).resolve().parent / "templates"
 
@@ -42,13 +44,15 @@ def _hive_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--canary", help="id filled into {canary} (6-64 letters/digits); default: hive.toml, else minted")
     p.add_argument("--no-scuttle", action="store_true", help="log fingerprinting but never act on it")
     p.add_argument("--telemetry-cap-mb", type=float)
+    p.add_argument("--intel", help="Fletch operator folder with intel/agentic-attack-detections/: tag lines with "
+                                   "framework indicators as they are written")
 
 
 def _load(args) -> Hive:
     if not args.hive:
         raise ProfileError("name a hive folder (or a profile file)")
     hive = load_hive(args.hive, bind=args.bind, log=args.log, canary=args.canary,
-                     scuttle=False if args.no_scuttle else None)
+                     scuttle=False if args.no_scuttle else None, intel=args.intel)
     if args.telemetry_cap_mb:
         hive.telemetry_cap_mb = args.telemetry_cap_mb
     return hive
@@ -146,6 +150,8 @@ def cmd_start(args) -> int:
             "--telemetry-cap-mb", str(hive.telemetry_cap_mb)]
     if args.no_scuttle:
         argv.append("--no-scuttle")
+    if hive.intel:
+        argv += ["--intel", str(Path(hive.intel).resolve())]
     code, state = launch(argv, str(Path(control).resolve()))
     if args.json:
         print(json.dumps({"ok": code == 0, "control": control, **state}, indent=1))
@@ -202,6 +208,26 @@ def cmd_report(args) -> int:
     return 0
 
 
+def cmd_verify(args) -> int:
+    missing = [p for p in args.logs if not Path(p).is_file()]
+    if missing:
+        print(f"lebel verify: no such file: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    res = verify(args.logs)
+    if args.json:
+        print(json.dumps(res, indent=1))
+    elif res["ok"]:
+        note = f" (continues an earlier file, from {res['starts_from']})" if res["starts_from"].strip("0") else ""
+        older = f"; {res['unchained']} older line(s) carry no chain" if res["unchained"] else ""
+        restarts = (f"; the chain restarted {res['restarts']} time(s): lines removed just before a restart cannot "
+                    "be detected") if res["restarts"] else ""
+        print(f"chain intact: {res['chained']} line(s){note}{older}{restarts}\nhead sha256 {res['head']}")
+    else:
+        b = res["break"]
+        print(f"chain BROKEN at {b['file']} line {b['line']}: {b['why']}")
+    return 0 if res["ok"] else 1
+
+
 def cmd_version(_args) -> int:
     print(f"lebel {__version__} (telemetry schema {TELEMETRY_SCHEMA})")
     return 0
@@ -252,6 +278,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--since", help="only lines at or after this ISO timestamp (e.g. 2026-12-01T00:00)")
     p.add_argument("--top", type=int, default=10)
     p.set_defaults(fn=cmd_report)
+
+    p = sub.add_parser("verify", help="check the telemetry hash chain")
+    p.add_argument("logs", nargs="+", help="telemetry files, oldest first (.jsonl, or rotated .gz)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_verify)
 
     sub.add_parser("version").set_defaults(fn=cmd_version)
     return ap

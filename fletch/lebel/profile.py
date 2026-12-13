@@ -7,13 +7,21 @@ A profile is a build file a defender shapes to their own estate. Three kinds:
     ssh    an SSH version string and algorithm lists; records the client's ident and HASSH, then hangs up.
 
 Everything a decoy can send is written in its profile. Request input is never reflected into a response and nothing is
-executed or read from disk per request. `{canary}` is the only substitution, and it is filled once, at load.
+executed or read from disk per request. Two substitutions exist, both filled once, at load:
+
+    {canary}   the hive's canary id (or the profile's own), the same everywhere
+    {trace}    the canary id plus five letters/digits derived from the decoy and the place it appears (a route, a reply,
+               a header), the same on every restart: a value that comes back says which bait was taken, and from
+               which decoy. Use it in the values an intruder would steal and reuse (tokens, keys, passwords).
 
 Unknown keys are errors, so a typo (`stauts = 404`) fails loudly instead of silently serving a 200.
 Profiles without `schema` are schema 1 (HTTP only) and read as kind = "http".
 """
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import re
 import secrets as _secrets
 import tomllib
@@ -64,6 +72,8 @@ class Capture:
     max_line: int = 4096              # tcp/ssh: longest line read before the connection is dropped
     idle_timeout: float = 30.0        # tcp/ssh: seconds of silence before hanging up
     max_commands: int = 50            # tcp: commands per connection before hanging up
+    raw_bytes: int = 0                # keep the first N bytes each client sends, verbatim, in a sidecar file (0 = off;
+                                      # needs secrets = "plain": it records passwords as they were sent)
 
 
 @dataclass
@@ -114,6 +124,7 @@ class Profile:
     tls_key: str = ""                 # ... and key
     source: str = ""                  # the file it came from
     raw_text: str = ""                # unfilled text, for lint
+    traces: dict[str, str] = field(default_factory=dict)  # {trace} value -> where in this profile it was filled
 
     def reply_for(self, word: str) -> Reply | None:
         w = word.upper()
@@ -130,16 +141,22 @@ class Hive:
     watch_canaries: list[str] = field(default_factory=list)  # other ids (breadcrumbs planted elsewhere) to recognise
     max_decoys: int = 8
     telemetry_cap_mb: float = 100.0
+    intel: str = ""                   # a Fletch operator folder with intel/agentic-attack-detections/: tag lines live
     profiles: list[Profile] = field(default_factory=list)
     folder: str = ""
     minted_canary: bool = False       # True when no canary was given and one was generated
 
     @property
     def known_canaries(self) -> list[str]:
-        ids = {p.canary for p in self.profiles if p.canary} | set(self.watch_canaries)
+        ids = {p.canary for p in self.profiles if p.canary} | set(self.watch_canaries) | set(self.trace_origins)
         if self.canary:
             ids.add(self.canary)
         return sorted(ids, key=len, reverse=True)
+
+    @property
+    def trace_origins(self) -> dict[str, tuple[str, str]]:
+        """{trace} value -> (decoy, where), across the hive: a value taken from one decoy can come back at another."""
+        return {t: (p.name, where) for p in self.profiles for t, where in p.traces.items()}
 
 
 # ---- reading ---------------------------------------------------------------------------------------------------
@@ -171,8 +188,24 @@ def _resp_bulk(text: str) -> str:
     return f"${len(data)}\r\n{text}\r\n"
 
 
-def _fill(text: str, canary: str) -> str:
-    return text.replace("{canary}", canary)  # a plain replace, so JSON braces in a body are left alone
+def trace_id(canary: str, decoy: str, where: str) -> str:
+    """The {trace} value: canary + 5 lowercase letters/digits, a keyed hash of the decoy and the place."""
+    digest = hmac.new(canary.encode(), f"{decoy}\0{where}".encode(), hashlib.sha256).digest()
+    tag = base64.b32encode(digest).decode()[:5]
+    return canary + (tag if canary.isupper() else tag.lower())  # an upper-case id keeps AKIA-style bait upper-case
+
+
+def _filler(prof: "Profile", where_file: str):
+    def fill(text: str, where: str) -> str:
+        text = text.replace("{canary}", prof.canary)  # plain replaces, so JSON braces in a body are left alone
+        if "{trace}" in text:
+            if len(prof.canary) > 59:
+                raise ProfileError(f"{where_file}: {{trace}} needs a canary id of at most 59 characters")
+            tid = trace_id(prof.canary, prof.name, where)
+            prof.traces[tid] = where
+            text = text.replace("{trace}", tid)
+        return text
+    return fill
 
 
 def _str_map(where: str, value) -> dict[str, str]:
@@ -215,8 +248,11 @@ def _capture(where: str, raw: dict, base: Capture) -> Capture:
     c.max_line = _typed(where, raw, "max_line", int, c.max_line)
     c.idle_timeout = _typed(where, raw, "idle_timeout", float, c.idle_timeout)
     c.max_commands = _typed(where, raw, "max_commands", int, c.max_commands)
-    if c.body_bytes < 0 or c.max_line < 64 or c.idle_timeout <= 0 or c.max_commands < 1:
-        raise ProfileError(f"{where}: capture limits out of range (body_bytes >= 0, max_line >= 64, ...)")
+    c.raw_bytes = _typed(where, raw, "raw_bytes", int, c.raw_bytes)
+    if c.body_bytes < 0 or c.max_line < 64 or c.idle_timeout <= 0 or c.max_commands < 1 or \
+            not 0 <= c.raw_bytes <= 65536:
+        raise ProfileError(f"{where}: capture limits out of range (body_bytes >= 0, max_line >= 64, "
+                           "raw_bytes 0-65536, ...)")
     return c
 
 
@@ -262,6 +298,7 @@ def load_profile(path, canary: str = "", *, scuttle: ScuttlePolicy | None = None
                    capture=_capture(f"{where} [capture]", raw.get("capture", {}), capture or Capture()))
     if not re.fullmatch(r"[A-Za-z0-9_.\-]{1,64}", prof.name):
         raise ProfileError(f"{where}: `name` must be 1-64 letters, digits, '.', '_' or '-'")
+    fill = _filler(prof, where)
 
     if kind == "http":
         tls = raw.get("tls", {})
@@ -273,10 +310,10 @@ def load_profile(path, canary: str = "", *, scuttle: ScuttlePolicy | None = None
                 if not full or not full.is_file():
                     raise ProfileError(f"{where} [tls]: `{k}` must name a PEM file (relative to the profile)")
                 setattr(prof, f"tls_{k}", str(full))
-        prof.banner = _fill(_typed(where, raw, "banner", str, HTTP_BANNER), cid)
+        prof.banner = fill(_typed(where, raw, "banner", str, HTTP_BANNER), "banner")
         if any(c in prof.banner for c in "\r\n"):
             raise ProfileError(f"{where}: `banner` contains a line break")
-        prof.headers = {k: _fill(v, cid) for k, v in _str_map(where, raw.get("headers", {})).items()}
+        prof.headers = {k: fill(v, f"header {k}") for k, v in _str_map(where, raw.get("headers", {})).items()}
         for i, r in enumerate(raw.get("route", [])):
             rw = f"{where} route #{i + 1}"
             _check_keys(rw, r, {"path", "status", "type", "body", "event", "methods", "headers"})
@@ -288,12 +325,14 @@ def load_profile(path, canary: str = "", *, scuttle: ScuttlePolicy | None = None
                 raise ProfileError(f"{rw}: `status` must be an HTTP status code")
             methods = tuple(m.upper() for m in _str_list(rw, r, "methods"))
             prof.routes.append(Route(rpath, status, _typed(rw, r, "type", str, "text/html"),
-                                     _fill(_typed(rw, r, "body", str, ""), cid), _typed(rw, r, "event", str, "recon"),
-                                     methods, {k: _fill(v, cid) for k, v in _str_map(rw, r.get("headers", {})).items()}))
+                                     fill(_typed(rw, r, "body", str, ""), f"route {rpath}"),
+                                     _typed(rw, r, "event", str, "recon"), methods,
+                                     {k: fill(v, f"route {rpath} header {k}")
+                                      for k, v in _str_map(rw, r.get("headers", {})).items()}))
         if not prof.routes:
             raise ProfileError(f"{where}: an http profile needs at least one [[route]]")
     elif kind == "tcp":
-        prof.greeting = _fill(_typed(where, raw, "greeting", str, ""), cid)
+        prof.greeting = fill(_typed(where, raw, "greeting", str, ""), "greeting")
         prof.framing = _typed(where, raw, "framing", str, "line")
         if prof.framing not in ("line", "resp"):
             raise ProfileError(f"{where}: `framing` must be \"line\" or \"resp\"")
@@ -305,20 +344,21 @@ def load_profile(path, canary: str = "", *, scuttle: ScuttlePolicy | None = None
                 raise ProfileError(f"{rw}: `match` must be one command word or \"*\"")
             if len({"send", "bulk", "array"} & set(r)) > 1:
                 raise ProfileError(f"{rw}: give only one of `send`, `bulk`, `array`")
+            here = f"reply {match}"
             if "bulk" in r:    # RESP bulk string, length computed after {canary} is filled
-                send = _resp_bulk(_fill(_typed(rw, r, "bulk", str, ""), cid))
+                send = _resp_bulk(fill(_typed(rw, r, "bulk", str, ""), here))
             elif "array" in r:  # RESP array of bulk strings
-                items = [_fill(x, cid) for x in _str_list(rw, r, "array")]
+                items = [fill(x, here) for x in _str_list(rw, r, "array")]
                 send = f"*{len(items)}\r\n" + "".join(_resp_bulk(x) for x in items)
             else:
-                send = _fill(_typed(rw, r, "send", str, ""), cid)
+                send = fill(_typed(rw, r, "send", str, ""), here)
             prof.replies.append(Reply(match, send,
                                       _typed(rw, r, "event", str, "command"), _typed(rw, r, "close", bool, False),
                                       _typed(rw, r, "secret", bool, False)))
         if not prof.greeting and not prof.replies:
             raise ProfileError(f"{where}: a tcp profile needs a `greeting` or at least one [[reply]]")
     else:  # ssh
-        prof.version = _fill(_typed(where, raw, "version", str, SSH_VERSION), cid)
+        prof.version = fill(_typed(where, raw, "version", str, SSH_VERSION), "version")
         if not prof.version.startswith("SSH-2.0-") or len(prof.version) > 253 or any(c in prof.version for c in "\r\n"):
             raise ProfileError(f"{where}: `version` must start with 'SSH-2.0-' and fit on one line")
         algs = raw.get("algorithms", {})
@@ -331,11 +371,11 @@ def load_profile(path, canary: str = "", *, scuttle: ScuttlePolicy | None = None
 
 
 _HIVE_KEYS = {"name", "bind", "log", "canary", "watch_canaries", "max_decoys", "telemetry_cap_mb", "scuttle",
-              "capture"}
+              "capture", "intel"}
 
 
 def load_hive(path, *, bind: str | None = None, log: str | None = None, canary: str | None = None,
-              scuttle: bool | None = None, files: list | None = None) -> Hive:
+              scuttle: bool | None = None, files: list | None = None, intel: str | None = None) -> Hive:
     """Read a hive: `path` is a folder of *.toml profiles with an optional hive.toml, or a single profile file.
     Keyword arguments override hive.toml (they are what the command line passes)."""
     folder = Path(path)
@@ -360,6 +400,8 @@ def load_hive(path, *, bind: str | None = None, log: str | None = None, canary: 
         hive.watch_canaries = _str_list("hive.toml", raw, "watch_canaries")
         hive.max_decoys = _typed("hive.toml", raw, "max_decoys", int, hive.max_decoys)
         hive.telemetry_cap_mb = _typed("hive.toml", raw, "telemetry_cap_mb", float, hive.telemetry_cap_mb)
+        if "intel" in raw:  # relative to the hive folder, like `log`
+            hive.intel = str(folder / _typed("hive.toml", raw, "intel", str, ""))
     else:
         hive.log = str(folder / hive.log)
     if bind is not None:
@@ -368,6 +410,8 @@ def load_hive(path, *, bind: str | None = None, log: str | None = None, canary: 
         hive.log = log
     if canary:
         hive.canary = canary
+    if intel is not None:
+        hive.intel = intel
     for cid in [hive.canary, *hive.watch_canaries]:
         if cid and not CANARY_RE.fullmatch(cid):
             raise ProfileError(f"canary id {cid!r} must be 6-64 letters or digits, so it cannot match by chance")
@@ -394,4 +438,10 @@ def load_hive(path, *, bind: str | None = None, log: str | None = None, canary: 
             if key in seen and (label != "port" or p.port != 0):
                 raise ProfileError(f"{Path(p.source).name} and {seen[key]} both use {label} {key[1]!r}")
             seen[key] = Path(p.source).name
+    traces: dict[str, str] = {}
+    for p in hive.profiles:
+        for t in p.traces:
+            if t in traces and traces[t] != p.name:  # 1 in 33 million per pair: rename one decoy
+                raise ProfileError(f"{p.name} and {traces[t]} derive the same {{trace}} value; rename one of them")
+            traces[t] = p.name
     return hive

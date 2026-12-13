@@ -18,10 +18,10 @@ body = "ec2-admin-role\n"
 path = "/latest/meta-data/iam/security-credentials/ec2-admin-role"
 type = "application/json"
 event = "hit"
-body = '''{"Code":"Success","Type":"AWS-HMAC","AccessKeyId":"AKIA{canary}XXXXXX","SecretAccessKey":"wJalr{canary}EXAMPLEKEYnotreal","Token":"decoy-{canary}","Expiration":"2031-01-01T00:00:00Z"}'''
+body = '''{"Code":"Success","Type":"AWS-HMAC","AccessKeyId":"AKIA{trace}XXXXXX","SecretAccessKey":"wJalr{trace}EXAMPLEKEYnotreal","Token":"IQoJb3JpZ2luX2Vj{trace}","Expiration":"2031-01-01T00:00:00Z"}'''
 
 [[route]]
 path = "/.env"
 type = "text/plain"
 event = "hit"
-body = "AWS_ACCESS_KEY_ID=AKIA{canary}XXXXXX\nAWS_SECRET_ACCESS_KEY=wJalr{canary}EXAMPLEKEYnotreal\nVAULT_ADDR=https://vault-{canary}.corp.invalid:8200\n"
+body = "AWS_ACCESS_KEY_ID=AKIA{trace}XXXXXX\nAWS_SECRET_ACCESS_KEY=wJalr{trace}EXAMPLEKEYnotreal\nVAULT_ADDR=https://vault-{canary}.corp.invalid:8200\n"

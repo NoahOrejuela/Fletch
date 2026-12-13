@@ -80,8 +80,21 @@ def lint_profile(p: Profile, hive: Hive) -> list[Finding]:
             out.append(Finding("warn", p.name, "no route for '/'; the first request most scanners make gets a 404"))
     if p.kind == "tcp" and not any(r.match == "*" for r in p.replies):
         out.append(Finding("info", p.name, "no catch-all reply (match = \"*\"); unknown commands get silence"))
-    if "{canary}" not in raw:
-        out.append(Finding("info", p.name, "the profile never uses {canary}; hits are attributed by the decoy only"))
+    if "{canary}" not in raw and "{trace}" not in raw:
+        out.append(Finding("info", p.name, "the profile never uses {canary} or {trace}; hits are attributed by the "
+                                           "decoy only"))
+    untraced = [w for w, text, bait in _bodies(p) if bait and p.canary in text and not any(t in text for t in p.traces)]
+    if untraced:
+        out.append(Finding("info", p.name, f"{len(untraced)} bait answer(s) use {{canary}} but not {{trace}} "
+                                           f"({', '.join(untraced[:3])}): a value that comes back will name the hive, "
+                                           "not the bait it was taken from"))
+    if p.capture.raw_bytes and p.capture.secrets != "plain":
+        out.append(Finding("error", p.name, "capture.raw_bytes keeps what clients send verbatim, passwords included; "
+                                            "set capture.secrets = \"plain\" to accept that, or raw_bytes = 0"))
+    elif p.capture.raw_bytes:
+        out.append(Finding("info", p.name, f"capture.raw_bytes = {p.capture.raw_bytes}: the first bytes of every "
+                                           "connection are kept verbatim in the .raw sidecar; protect it like the "
+                                           "log"))
     if not p.scuttle.enabled:
         out.append(Finding("info", p.name, "autoscuttle is off: fingerprinting will be logged, not acted on"))
     if p.capture.secrets == "plain":
@@ -96,6 +109,10 @@ def lint(hive: Hive) -> list[Finding]:
     out: list[Finding] = []
     if hive.bind in ("0.0.0.0", "::"):
         out.append(Finding("info", "*", f"bind {hive.bind}: decoys listen on every interface"))
+    if hive.intel and not (Path(hive.intel) / "intel" / "agentic-attack-detections" / "indicators.csv").is_file() \
+            and not (Path(hive.intel) / "indicators.csv").is_file():
+        out.append(Finding("warn", "*", f"intel {hive.intel}: no indicator set there (fletch intel import PATH); "
+                                        "lines will not be tagged"))
     if hive.minted_canary:
         out.append(Finding("info", "*", f"no canary id given; minted {hive.canary} for this run (pass --canary or set "
                                         "`canary` in hive.toml to keep one id across restarts)"))

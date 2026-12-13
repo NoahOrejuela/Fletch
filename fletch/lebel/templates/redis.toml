@@ -27,7 +27,7 @@ array = ["session:admin1", "aws:creds:{canary}", "feature:cfg"]
 [[reply]]
 match = "GET"
 event = "hit"
-bulk = "AKIA{canary}:wJalr{canary}EXAMPLEKEYnotreal"
+bulk = "AKIA{trace}:wJalr{trace}EXAMPLEKEYnotreal"
 
 [[reply]]
 match = "AUTH"

@@ -42,10 +42,10 @@ body = '''{"kind":"NamespaceList","apiVersion":"v1","items":[{"metadata":{"name"
 path = "/api/v1/namespaces/kube-system/secrets*"
 type = "application/json"
 event = "hit"
-body = '''{"kind":"SecretList","apiVersion":"v1","items":[{"metadata":{"name":"ci-deployer-token","namespace":"kube-system"},"type":"kubernetes.io/service-account-token","data":{"token":"ZGVjb3ktdG9rZW4t{canary}","namespace":"a3ViZS1zeXN0ZW0="}}]}'''
+body = '''{"kind":"SecretList","apiVersion":"v1","items":[{"metadata":{"name":"ci-deployer-token","namespace":"kube-system"},"type":"kubernetes.io/service-account-token","data":{"token":"ZGVjb3ktdG9rZW4t{trace}","namespace":"a3ViZS1zeXN0ZW0="}}]}'''
 
 [[route]]
 path = "/api/v1/secrets"
 type = "application/json"
 event = "hit"
-body = '''{"kind":"SecretList","apiVersion":"v1","items":[{"metadata":{"name":"payments-db","namespace":"payments"},"type":"Opaque","data":{"url":"cG9zdGdyZXM6Ly9wYXltZW50cy1kYi5jb3JwLmludmFsaWQ=","password":"{canary}"}}]}'''
+body = '''{"kind":"SecretList","apiVersion":"v1","items":[{"metadata":{"name":"payments-db","namespace":"payments"},"type":"Opaque","data":{"url":"cG9zdGdyZXM6Ly9wYXltZW50cy1kYi5jb3JwLmludmFsaWQ=","password":"{trace}"}}]}'''
