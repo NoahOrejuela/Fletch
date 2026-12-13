@@ -4,8 +4,11 @@
 child to report over a pipe that every decoy has bound its port or failed, so a taken port is reported to whoever ran
 `start`. A hive starts whole or not at all.
 
+With `intel` set (hive.toml, or --intel), the pinned framework indicator set is loaded once and lines are tagged as
+they are written. With `raw_bytes` set on a profile, raw captures go to a sidecar next to the log (LOG.raw.jsonl).
+
 State file (JSON, rewritten atomically on each change), also the control file (it holds the pid):
-    {"lebel": "0.2.0", "pid": 1234, "hive": "name", "bind": "...", "log": "...", "canary": "...",
+    {"lebel": "0.3.0", "pid": 1234, "hive": "name", "bind": "...", "log": "...", "canary": "...",
      "started": "...", "decoys": {"<name>": {"kind": "http", "port": 8080, "state": "up", "reason": "", "since": "..."}}}
 Decoy states: starting, up, scuttled (down, will rearm), down, error.
 """
@@ -43,6 +46,11 @@ def tls_context(profile: Profile):
     return _tls(profile.tls_cert, profile.tls_key)
 
 
+def raw_path(log: str) -> str:
+    root, ext = os.path.splitext(log)
+    return root + ".raw" + (ext or ".jsonl")
+
+
 def write_json_atomic(path: str, data: dict) -> None:
     path = os.path.abspath(path)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".lebel-")
@@ -76,7 +84,14 @@ def pid_alive(pid: int) -> bool:
 class Supervisor:
     def __init__(self, hive: Hive, state_path: str | None = None):
         self.hive, self.state_path = hive, state_path
-        self.tele = Telemetry(hive.log, int(hive.telemetry_cap_mb * 1024 * 1024), hive=hive.name)
+        cap = int(hive.telemetry_cap_mb * 1024 * 1024)
+        self.tele = Telemetry(hive.log, cap, hive=hive.name)
+        self.raw = Telemetry(raw_path(hive.log), cap, hive=hive.name) if any(
+            p.capture.raw_bytes for p in hive.profiles) else None
+        self.intel = None
+        if hive.intel:
+            from .intel import LiveIntel
+            self.intel = LiveIntel(hive.intel) or None  # an empty or missing set: no tagging (lint warns)
         self.servers: dict[str, asyncio.base_events.Server] = {}
         self.runtimes: dict[str, Runtime] = {}
         self.ready = None  # called once, with the decoy states, when every decoy is up or failed
@@ -86,6 +101,8 @@ class Supervisor:
                       "log": os.path.abspath(hive.log), "canary": hive.canary, "started": stamp(),
                       "decoys": {p.name: {"kind": p.kind, "port": p.port, "state": "starting", "reason": "",
                                           "since": stamp()} for p in hive.profiles}}
+        if self.intel:
+            self.state["intel"] = f"{self.intel.pinned}, {self.intel.count} live indicators"
 
     def _set(self, name: str, state: str, reason: str = "", *, save: bool = True, **extra) -> None:
         self.state["decoys"][name].update(state=state, reason=reason, since=stamp(), **extra)
@@ -100,7 +117,9 @@ class Supervisor:
                 pass
 
     def _lifecycle(self, p: Profile, event: str, port: int, reason: str = "") -> None:
-        extra = {"reason": reason} if reason else {}
+        extra: dict = {"reason": reason} if reason else {}
+        if event == "up" and p.traces:  # so a report can say where a returned {trace} value was planted
+            extra["traces"] = p.traces
         self.tele.write(decoy=p.name, kind=p.kind, port=port, src="-", event=event, canary=p.canary, **extra)
 
     async def _listen(self, p: Profile) -> int:
@@ -146,8 +165,9 @@ class Supervisor:
         self._loop, self._stop = asyncio.get_running_loop(), asyncio.Event()
         self.save()
         failed = False
+        canaries, origins = self.hive.known_canaries, self.hive.trace_origins
         for p in self.hive.profiles:
-            self.runtimes[p.name] = Runtime(p, self.tele, self.hive.known_canaries)
+            self.runtimes[p.name] = Runtime(p, self.tele, canaries, origins=origins, intel=self.intel, raw=self.raw)
             try:
                 port = await self._listen(p)
             except OSError as exc:
@@ -185,7 +205,7 @@ class Supervisor:
 
     def stop(self) -> None:
         """Stop from another thread (tests, embedding)."""
-        if self._loop and self._stop:
+        if self._loop and self._stop and not self._loop.is_closed():  # a second stop is harmless
             self._loop.call_soon_threadsafe(self._stop.set)
 
     async def _shutdown(self) -> None:
@@ -195,7 +215,10 @@ class Supervisor:
             for w in list(rt.active):
                 w.transport.abort()
         self.servers.clear()
+        await asyncio.sleep(0.05)  # let the aborted connections write their session lines
         self.tele.flush(counts=True)
+        if self.raw:
+            self.raw.flush()
         for p in self.hive.profiles:
             d = self.state["decoys"][p.name]
             if d["state"] in ("up", "scuttled", "starting"):
