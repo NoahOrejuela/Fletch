@@ -263,8 +263,9 @@ class Registry:
         if os.name == "nt":  # Windows programs, Python included, fail to start without these
             env.update({k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "COMSPEC", "PATHEXT")
                         if k in os.environ})
-        if argv[0] in PYTHON:
+        if argv[0] in PYTHON:  # the interpreter and the fletch package running now (scripts may import fletch)
             argv = [sys.executable, *argv[1:]]
+            env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
         secrets = {k: os.environ[k] for k in tool.env if k in os.environ}
         env.update(secrets)
         text, ok = run_command(argv, cwd=self.root, env=env, timeout=left)

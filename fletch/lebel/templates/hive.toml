@@ -1,0 +1,21 @@
+# Lebel hive settings. Optional: without this file the defaults below apply.
+name = "lebel"            # appears in every telemetry line as `hive`
+bind = "127.0.0.1"           # the address every decoy listens on; --bind overrides
+log = "lebel.jsonl"       # telemetry, relative to this folder; --log overrides
+# canary = "LBEXAMPLE01"     # the id filled into {canary}; --canary overrides. Unset: a new one per start.
+# watch_canaries = []        # ids planted elsewhere (breadcrumbs): any request carrying one is logged as a hit
+max_decoys = 8
+telemetry_cap_mb = 100
+
+[scuttle]                    # defaults for every profile; a profile's own [scuttle] overrides per key
+enabled = true
+action = "shutdown"          # shutdown | ignore-source | log-only
+unknown_paths = 6            # distinct unknown paths/commands before tripping (0 = off)
+rate_requests = 0            # requests from one source within rate_window seconds (0 = off)
+rate_window = 10
+rearm_after = 0              # seconds before a shut-down decoy comes back (0 = stays down)
+# extra_scanners = ["mytool"]  # added to the built-in scanner signatures
+
+[capture]
+secrets = "hash"             # hash | plain: how attempted passwords and request bodies are recorded
+body_bytes = 512             # in plain mode, how much of a body to keep

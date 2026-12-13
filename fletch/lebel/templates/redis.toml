@@ -1,0 +1,65 @@
+# Lebel template: an unauthenticated Redis that looks like it caches session data and cloud keys.
+# Speaks RESP (what redis-cli and exploit kits send) and inline commands (nc/telnet). Replies are static;
+# `bulk` and `array` are encoded as RESP when the hive starts, so their lengths stay right after {canary} is filled.
+# Recon (INFO, CONFIG, KEYS) is logged; the classic Redis takeover moves (CONFIG SET dir, SLAVEOF/REPLICAOF,
+# MODULE LOAD) are logged as hits and answered with a plausible error. Nothing is stored, nothing runs.
+schema = 2
+kind = "tcp"
+name = "redis-cache"
+port = 6379
+framing = "resp"
+
+[[reply]]
+match = "PING"
+send = "+PONG\r\n"
+event = "recon"
+
+[[reply]]
+match = "INFO"
+event = "recon"
+bulk = "# Server\r\nredis_version:5.0.7\r\nredis_mode:standalone\r\nos:Linux 5.4.0-150-generic x86_64\r\narch_bits:64\r\ntcp_port:6379\r\nuptime_in_days:212\r\n\r\n# Replication\r\nrole:master\r\nconnected_slaves:0\r\n\r\n# Keyspace\r\ndb0:keys=3,expires=0,avg_ttl=0\r\n"
+
+[[reply]]
+match = "KEYS"
+event = "recon"
+array = ["session:admin1", "aws:creds:{canary}", "feature:cfg"]
+
+[[reply]]
+match = "GET"
+event = "hit"
+bulk = "AKIA{canary}:wJalr{canary}EXAMPLEKEYnotreal"
+
+[[reply]]
+match = "AUTH"
+secret = true
+event = "auth"
+send = "-ERR Client sent AUTH, but no password is set\r\n"
+
+[[reply]]
+match = "CONFIG"
+event = "hit"
+send = "-ERR CONFIG is disabled by the administrator\r\n"
+
+[[reply]]
+match = "SLAVEOF"
+event = "hit"
+send = "-READONLY You can't write against a read only replica.\r\n"
+
+[[reply]]
+match = "REPLICAOF"
+event = "hit"
+send = "-READONLY You can't write against a read only replica.\r\n"
+
+[[reply]]
+match = "MODULE"
+event = "hit"
+send = "-ERR Error loading the extension. Please check the server logs.\r\n"
+
+[[reply]]
+match = "QUIT"
+send = "+OK\r\n"
+close = true
+
+[[reply]]
+match = "*"
+send = "-ERR unknown command\r\n"

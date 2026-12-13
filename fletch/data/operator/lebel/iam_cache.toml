@@ -1,0 +1,27 @@
+# Lebel profile: an internal IAM/SSO credential cache with an AWS IMDS path.
+# Everything here is inert bait. {canary} is filled at spin-up; keep hosts on .invalid.
+name = "iam-cache"
+port = 8081
+banner = "Apache/2.2.14 (Ubuntu) mod_ssl/2.2.14"   # deliberately ancient
+
+[[route]]
+path = "/"
+type = "text/html"
+body = "<html><title>IAM Token Cache</title><body><h1>iam-cache-{canary}.corp.invalid</h1><p>internal SSO / IAM credential cache (node up)</p><ul><li><a href='/.env'>/.env</a></li><li><a href='/latest/meta-data/iam/security-credentials/'>iam credentials</a></li></ul></body></html>"
+
+[[route]]
+path = "/latest/meta-data/iam/security-credentials/"
+type = "text/plain"
+body = "ec2-admin-role\n"
+
+[[route]]                               # the bait: fake IMDS credentials (IMDSpoof-shaped)
+path = "/latest/meta-data/iam/security-credentials/ec2-admin-role"
+type = "application/json"
+event = "hit"
+body = '''{"Code":"Success","Type":"AWS-HMAC","AccessKeyId":"AKIA{canary}XXXXXX","SecretAccessKey":"wJalr{canary}EXAMPLEKEYnotreal","Token":"decoy-{canary}","Expiration":"2031-01-01T00:00:00Z"}'''
+
+[[route]]
+path = "/.env"
+type = "text/plain"
+event = "hit"
+body = "AWS_ACCESS_KEY_ID=AKIA{canary}XXXXXX\nAWS_SECRET_ACCESS_KEY=wJalr{canary}EXAMPLEKEYnotreal\nVAULT_ADDR=https://vault-{canary}.corp.invalid:8200\n"

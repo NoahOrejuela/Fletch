@@ -303,6 +303,11 @@ def cmd_fingerprint(a) -> int:
     return 0
 
 
+def cmd_lebel(a) -> int:
+    from .lebel.cli import main as lebel_main
+    return lebel_main(a.args)
+
+
 def cmd_audit(a) -> int:
     ok, msg = audit.verify(Path(a.state) / "audit.jsonl")
     print(msg)
@@ -362,6 +367,9 @@ def main(argv=None) -> int:
     s = sub.add_parser("fingerprint", help="which agentic attack frameworks the evidence of run records points to")
     s.add_argument("records", nargs="+")
     s.set_defaults(fn=cmd_fingerprint)
+    s = sub.add_parser("lebel", add_help=False, help="decoy services: fletch lebel --help")
+    s.add_argument("args", nargs=argparse.REMAINDER)
+    s.set_defaults(fn=cmd_lebel)
     s = sub.add_parser("show", help="print a run record (state/runs or state/bench/runs) as a readable transcript")
     s.add_argument("record")
     s.set_defaults(fn=cmd_show)

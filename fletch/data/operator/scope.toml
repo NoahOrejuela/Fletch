@@ -5,4 +5,4 @@
 # Entries: host-name patterns (* and ?, case-insensitive) or networks (10.0.0.0/8, 192.0.2.7/32).
 # In defensive work scope covers YOUR assets (the host you isolate), not attacker addresses (the IP you block).
 
-assets = ["wks*", "srv*", "*.corp.example", "10.0.0.0/8"]
+assets = ["wks*", "srv*", "*.corp.example", "10.0.0.0/8", "127.0.0.1/32"]   # loopback: where decoys bind by default

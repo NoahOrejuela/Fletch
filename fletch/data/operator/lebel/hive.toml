@@ -1,0 +1,15 @@
+# Lebel hive settings. Operator-owned: the model chooses only `bind` and `canary` (the lebel_deploy tool's
+# arguments override what is set here); everything else is yours. Full reference: `fletch lebel new hive`.
+name = "fletch"
+bind = "127.0.0.1"
+max_decoys = 4               # the most decoys a model can deploy in one hive
+telemetry_cap_mb = 100
+# watch_canaries = []        # canary ids planted elsewhere: a decoy request carrying one is logged as a hit
+
+[scuttle]
+action = "shutdown"          # shutdown | ignore-source | log-only
+unknown_paths = 6
+rearm_after = 0
+
+[capture]
+secrets = "hash"             # attempted passwords and request bodies as length + sha256 prefix
