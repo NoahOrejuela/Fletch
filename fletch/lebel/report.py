@@ -209,11 +209,14 @@ def _forensics(rec: dict, src: str, ts: str, http_clients, ja4s, disguised, forw
             i = indicators.setdefault((kind[:-1], str(v)), {"count": 0, "sources": set(), "first": ts})
             i["count"] += 1
             i["sources"].add(src)
+    counted: set[str] = set()
     for m in rec.get("intel") or []:
         if not isinstance(m, dict):
             continue
         f = frameworks.setdefault(str(m.get("fw")), {"lines": 0, "sources": set(), "indicators": set(), "best": ""})
-        f["lines"] += 1
+        if str(m.get("fw")) not in counted:  # a line counts once per framework, however many match
+            counted.add(str(m.get("fw")))
+            f["lines"] += 1
         f["sources"].add(src)
         f["indicators"].add(f"{m.get('type')}={m.get('value')}" + (f" (shared x{m['shared']})" if m.get("shared")
                                                                      else ""))

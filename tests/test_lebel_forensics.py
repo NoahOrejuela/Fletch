@@ -439,6 +439,16 @@ class RawCapture(Tmp):
 
 
 class Report(Tmp):
+    def test_a_line_counts_once_per_framework_however_many_indicators_match(self):
+        t = Telemetry(self.tmp / "t.jsonl", hive="h")
+        for _ in range(2):
+            t.write(event="recon", decoy="d", src="1.2.3.4", intel=[
+                {"fw": "neurosploit", "type": "user_agent", "value": "NeuroSploit/4.4.3", "conf": "high"},
+                {"fw": "neurosploit", "type": "http_header", "value": "X-NeuroSploit-Scan", "conf": "high"}])
+        fw = summarize([self.tmp / "t.jsonl"])["frameworks"][0]
+        self.assertEqual((fw["framework"], fw["lines"]), ("neurosploit", 2))
+        self.assertEqual(len(fw["indicators"]), 2)
+
     def test_rhythm_disguise_and_chain_head_in_the_report(self):
         h = self.live({"a.toml": HTTP.format(name="api", extra="")})
         req = (b"GET /p HTTP/1.1\r\nHost: x\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
