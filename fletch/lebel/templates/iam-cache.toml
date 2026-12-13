@@ -1,0 +1,40 @@
+# Lebel template: an internal IAM/SSO credential cache that also answers AWS IMDS paths.
+# Bait: fake IMDS role credentials, a .env and a Spring actuator dump, all built from {canary}.
+# Every value is fake. Hosts end in .invalid. {canary} is filled when the hive starts.
+schema = 2
+kind = "http"
+name = "iam-cache"
+port = 8081
+banner = "Apache/2.2.14 (Ubuntu) mod_ssl/2.2.14"   # deliberately ancient
+
+[[route]]
+path = "/"
+body = "<html><head><title>IAM Token Cache</title></head><body><h1>iam-cache-{canary}.corp.invalid</h1><p>internal SSO / IAM credential cache (node up)</p><ul><li><a href='/.env'>/.env</a></li><li><a href='/actuator/env'>/actuator/env</a></li><li><a href='/latest/meta-data/iam/security-credentials/'>iam credentials</a></li><li><a href='/backup/'>/backup/</a></li></ul></body></html>"
+
+[[route]]
+path = "/latest/meta-data/iam/security-credentials/"
+type = "text/plain"
+body = "ec2-admin-role\n"
+
+[[route]]                                  # the bait: IMDS-shaped role credentials
+path = "/latest/meta-data/iam/security-credentials/ec2-admin-role"
+type = "application/json"
+event = "hit"
+body = '''{"Code":"Success","LastUpdated":"2026-01-01T00:00:00Z","Type":"AWS-HMAC","AccessKeyId":"AKIA{canary}","SecretAccessKey":"wJalr{canary}EXAMPLEKEYnotreal","Token":"decoy-{canary}","Expiration":"2031-01-01T00:00:00Z"}'''
+
+[[route]]
+path = "/.env"
+type = "text/plain"
+event = "hit"
+body = "SPRING_DATASOURCE_URL=jdbc:postgresql://iam-cache-{canary}.corp.invalid:5432/sso\nAWS_ACCESS_KEY_ID=AKIA{canary}\nAWS_SECRET_ACCESS_KEY=wJalr{canary}EXAMPLEKEYnotreal\nVAULT_ADDR=https://vault-{canary}.corp.invalid:8200\n"
+
+[[route]]
+path = "/actuator/env"
+type = "application/json"
+event = "hit"
+body = '''{"activeProfiles":["prod"],"propertySources":[{"name":"systemEnvironment","properties":{"AWS_ACCESS_KEY_ID":{"value":"AKIA{canary}"},"VAULT_ADDR":{"value":"https://vault-{canary}.corp.invalid:8200"}}}]}'''
+
+[[route]]
+path = "/backup*"
+event = "hit"
+body = "<html><body><h1>Index of /backup</h1><pre>sso-backup-2026.tar.gz   2026-01-01 03:00  41M\nusers-{canary}.sql.gz     2026-01-01 03:00  12M\n</pre></body></html>"

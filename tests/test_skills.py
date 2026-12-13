@@ -101,7 +101,9 @@ class Quivers(OperatorCase):
 
     def test_ceiling_follows_temperament(self):
         self.assertEqual(self.q("low").ceiling, {"read_log", "search_logs", "check_indicator"})
-        self.assertEqual(self.q("medium").ceiling, {"read_log", "search_logs", "check_indicator", "block_destination"})
+        self.assertEqual(self.q("medium").ceiling, {"read_log", "search_logs", "check_indicator", "block_destination",
+                                                     "lebel_lint", "lebel_deploy", "lebel_status", "lebel_report",
+                                                     "lebel_stop"})
         self.assertIn("isolate_host", self.q("high").ceiling)
 
     def test_ceiling_is_only_the_quivers_tools(self):

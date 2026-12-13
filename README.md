@@ -10,10 +10,9 @@ A skill-based harness for **defensive security work on self-hosted models** (GLM
 behind an OpenAI-compatible server), built around a quiver of skills: each skill is one folder holding one
 procedure, and a small core decides which skills a run may draw and enforces every boundary in code.
 
-Standard-library Python 3.11+, no dependencies. Status: **0.5.0**: the core, evidence verification, computed
-confidence, a second-model opinion, scope as code, a bench for measuring models, an improver that edits skill
-notes against it, and an incident report builder. Beacon, the improver, plugins,
-unattended mode and Lebel come in later releases (see [DESIGN.md](DESIGN.md)).
+Standard-library Python 3.11+, no dependencies. Status: **0.6.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
+code, a bench, an improver, an incident report builder with framework fingerprinting, and Lebel decoys. Beacon, plugins
+and unattended mode come in later releases (see [DESIGN.md](DESIGN.md)).
 
 ## Quickstart
 
@@ -138,6 +137,31 @@ returns the framework and source, as an evidence record the report can cite. The
 
 A stronger model can draft reports while a small one runs investigations: set `FLETCH_REPORT_BASE_URL`,
 `FLETCH_REPORT_MODEL` and `FLETCH_REPORT_API_KEY` (otherwise the main model is used).
+
+## Decoys (Lebel)
+
+Lebel runs decoy services you own: HTTP APIs, Redis, FTP and other line-based services, and SSH. Each mimics an
+internal service from a profile you write, serves only static bait carrying a canary id, records every touch, and
+autoscuttles when fingerprinted. Nothing legitimate uses a decoy, so any touch is a lead; a canary id coming back
+means someone used bait they took.
+
+```bash
+fletch lebel new --list                      # templates: internal-api, iam-cache, kube-api, redis, ftp, ssh
+fletch lebel new redis -o operator/lebel     # write a profile, then shape it to your estate
+fletch lebel lint operator/lebel             # refuses private keys and live-looking credentials
+fletch lebel run operator/lebel              # foreground; or start / status / stop for a detached hive
+fletch lebel report operator/sample_logs/lebel.jsonl
+```
+
+In a run, the `deception` skill (medium temperament and above) drives the same through five tools: `lebel_lint`,
+`lebel_deploy`, `lebel_status`, `lebel_report` and `lebel_stop`. Deploying is a change: approval follows the
+temperament, and the bind address is checked against `scope.toml`. Telemetry goes to `sample_logs/lebel.jsonl`,
+where `read_log`, incident reports and framework fingerprinting read it (an agent's user agent or SSH HASSH can match
+a known framework).
+
+A hive runs in one process on one event loop: no thread per decoy or connection, about 13,000 HTTP requests a second
+on two cores, and hundreds of simultaneous connections answered rather than dropped. Profiles: `fletch lebel new hive`
+for every setting, and the comments in each template.
 
 ## Improving skills
 

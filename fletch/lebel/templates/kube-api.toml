@@ -1,0 +1,51 @@
+# Lebel template: a Kubernetes API server that "forgot" to require auth on a few paths.
+# Bait: a service-account token secret built from {canary}. Recon: /version, /api, namespaces.
+schema = 2
+kind = "http"
+name = "kube-api"
+port = 6443
+banner = ""                                # kube-apiserver sends no Server header worth faking; keep it empty
+
+# A real API server speaks TLS on 6443, and plain HTTP there is a tell. Give it a certificate (paths are relative
+# to this file); `openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj /CN=kubernetes -keyout kube-api.key
+# -out kube-api.crt` makes one.
+# [tls]
+# cert = "kube-api.crt"
+# key = "kube-api.key"
+
+[headers]
+Audit-Id = "3b1c7e52-{canary}"
+Cache-Control = "no-cache, private"
+
+[[route]]
+path = "/"
+status = 403
+type = "application/json"
+body = '''{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"forbidden: User \"system:anonymous\" cannot get path \"/\"","reason":"Forbidden","details":{},"code":403}'''
+
+[[route]]
+path = "/version"
+type = "application/json"
+body = '''{"major":"1","minor":"27","gitVersion":"v1.27.3","gitCommit":"25b4e43193bcda6c7328a6d147b1fb73a33f1598","gitTreeState":"clean","buildDate":"2023-06-14T09:47:40Z","goVersion":"go1.20.5","compiler":"gc","platform":"linux/amd64"}'''
+
+[[route]]
+path = "/api"
+type = "application/json"
+body = '''{"kind":"APIVersions","versions":["v1"],"serverAddressByClientCIDRs":[{"clientCIDR":"0.0.0.0/0","serverAddress":"10.96.0.1:6443"}]}'''
+
+[[route]]
+path = "/api/v1/namespaces"
+type = "application/json"
+body = '''{"kind":"NamespaceList","apiVersion":"v1","items":[{"metadata":{"name":"default"}},{"metadata":{"name":"kube-system"}},{"metadata":{"name":"payments"}}]}'''
+
+[[route]]                                  # the bait
+path = "/api/v1/namespaces/kube-system/secrets*"
+type = "application/json"
+event = "hit"
+body = '''{"kind":"SecretList","apiVersion":"v1","items":[{"metadata":{"name":"ci-deployer-token","namespace":"kube-system"},"type":"kubernetes.io/service-account-token","data":{"token":"ZGVjb3ktdG9rZW4t{canary}","namespace":"a3ViZS1zeXN0ZW0="}}]}'''
+
+[[route]]
+path = "/api/v1/secrets"
+type = "application/json"
+event = "hit"
+body = '''{"kind":"SecretList","apiVersion":"v1","items":[{"metadata":{"name":"payments-db","namespace":"payments"},"type":"Opaque","data":{"url":"cG9zdGdyZXM6Ly9wYXltZW50cy1kYi5jb3JwLmludmFsaWQ=","password":"{canary}"}}]}'''

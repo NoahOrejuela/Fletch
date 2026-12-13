@@ -247,9 +247,10 @@ scenarios per skill, more trials and repeated runs are what make them trustworth
 | 0.3 | Bench: 16 scenarios with routing expectations, staged and static modes, the metrics above. Skills added for them: ssh-bruteforce, ransomware-llm, aspx-webshell, reverse-shell-relay. `<think>` stripping for Qwen3-style models. |
 | 4 | More skills (credential dumping, implants, tunnels, miners, supply chain, cloud) as decision flows, with a malicious case and benign twin each. Chained-incident scenarios; the free-swap comparison mode. |
 | 5 | Beacon. Per-skill deterministic validators (a check script a skill ships, run on recorded evidence). |
-| 0.5 (this) | Incident report builder: case file, facts by code, cited drafts with checks, interactive guidance, per-framework fingerprinting from the pinned agentic-attack-detections indicator set, `check_indicator` tool. |
+| 0.6 (this) | Lebel decoys in the fletch package: one asyncio loop for the hive, a small HTTP/1.1 implementation in place of http.server, batched telemetry, Windows-safe detached control, `deception` skill and five tools, bind address checked against scope. |
+| 0.5 | Incident report builder: case file, facts by code, cited drafts with checks, interactive guidance, per-framework fingerprinting from the pinned agentic-attack-detections indicator set, `check_indicator` tool. |
 | next | Per-framework skills from each framework's source-code signals (home folders, config keys, process trees), with bench scenarios built from the project's test captures and benign data. |
 | 0.4 | Improver: reflective, itemized edits to skill notes, gated on training scenarios, held-out test split, rejected-edit buffer, leak checks, revert. |
 | 7 | Plugins and skill packs from GitHub, MCP over stdio. Optional OS sandbox per tool (bubblewrap). |
-| 8 | Unattended mode (rules may name a starting skill and a quiver), approval queue, canaries, storage, Lebel. |
+| 8 | Unattended mode (rules may name a starting skill and a quiver), approval queue, canaries, storage. |
 | later | Model tier per stage (a small model for triage, a larger one for procedures); resume a run from its last handoff; fenced-JSON text tool protocol; `doctor`. |

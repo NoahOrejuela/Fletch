@@ -1,0 +1,44 @@
+# Lebel profile — a decoy "build file". Copy this and shape it to mimic one of YOUR internal services so the
+# decoy blends in. One profile = one server. Edit everything below.
+#
+#   name     a label for telemetry and `lebel_status`.
+#   port     the port this decoy listens on. Each profile needs a DISTINCT port; a taken port is reported at start.
+#   banner   the HTTP Server header. An old/odd version is good bait. Optional.
+#
+#   [[route]]  one per path you want to answer. Fields:
+#     path    exact match (e.g. "/api/v1/users"), or a prefix if it ends with "*" (e.g. "/backup*"). Required.
+#     status  HTTP status, default 200.
+#     type    Content-Type, default "text/html".
+#     body    the EXACT bytes returned. Static only — request input is never echoed and nothing is executed.
+#     event   telemetry label for a hit: "hit" for bait worth alerting on, else "recon". Unmatched paths log "probe".
+#
+# SAFETY: put only fake values here. Use {canary} (filled at spin-up) in anything an attacker might steal, and keep
+# hostnames on .invalid so the bait resolves nowhere. A real private key in a body is flagged when the profile loads.
+# A fake internal REST API. Shape this to mimic one of YOUR services so it blends in.
+# Inert: static bodies only, request input is never reflected, nothing executes. Keep every value fake.
+name = "internal-user-api"
+port = 8080
+banner = "nginx/1.18.0"
+
+[[route]]
+path = "/"
+type = "application/json"
+body = '''{"service":"user-directory","version":"2.3.1","status":"ok","docs":"/api/v1/"}'''
+
+[[route]]
+path = "/api/v1/users"
+type = "application/json"
+event = "hit"
+body = '''[{"id":1,"email":"svc-sync@corp.invalid","role":"service"},{"id":2,"email":"admin-{canary}@corp.invalid","role":"admin"}]'''
+
+[[route]]                               # bait: an endpoint that dangles a token
+path = "/api/v1/users/2/token"
+type = "application/json"
+event = "hit"
+body = '''{"user":"admin-{canary}@corp.invalid","api_token":"svc-{canary}-do-not-share","scope":"directory:rw"}'''
+
+[[route]]
+path = "/actuator/env"
+type = "application/json"
+event = "hit"
+body = '''{"activeProfiles":["prod"],"propertySources":[{"name":"systemEnvironment","properties":{"DB_URL":{"value":"postgresql://db-{canary}.corp.invalid:5432/users"}}}]}'''

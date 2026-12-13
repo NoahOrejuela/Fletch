@@ -1,0 +1,50 @@
+# Lebel template: an internal REST user directory (Spring-style). Shape the paths to mimic one of YOUR services.
+# Bait: a user list, an admin API token and an actuator dump, all built from {canary}.
+schema = 2
+kind = "http"
+name = "internal-user-api"
+port = 8080
+banner = "nginx/1.18.0"
+
+[headers]                                  # sent with every response
+X-Request-Id = "7f3c2a9e-{canary}"
+
+[[route]]
+path = "/"
+type = "application/json"
+body = '''{"service":"user-directory","version":"2.3.1","status":"ok","docs":"/api/v1/"}'''
+
+[[route]]
+path = "/api/v1/"
+type = "application/json"
+body = '''{"endpoints":["/api/v1/users","/api/v1/users/{id}/token","/actuator/health"]}'''
+
+[[route]]
+path = "/api/v1/users"
+type = "application/json"
+event = "hit"
+body = '''[{"id":1,"email":"svc-sync@corp.invalid","role":"service"},{"id":2,"email":"admin-{canary}@corp.invalid","role":"admin"}]'''
+
+[[route]]                                  # bait: an endpoint that dangles a token
+path = "/api/v1/users/2/token"
+type = "application/json"
+event = "hit"
+body = '''{"user":"admin-{canary}@corp.invalid","api_token":"svc-{canary}-do-not-share","scope":"directory:rw"}'''
+
+[[route]]
+path = "/api/v1/login"
+methods = ["POST"]
+status = 401
+type = "application/json"
+body = '''{"error":"invalid_credentials"}'''
+
+[[route]]
+path = "/actuator/health"
+type = "application/json"
+body = '''{"status":"UP"}'''
+
+[[route]]
+path = "/actuator/env"
+type = "application/json"
+event = "hit"
+body = '''{"activeProfiles":["prod"],"propertySources":[{"name":"systemEnvironment","properties":{"DB_URL":{"value":"postgresql://db-{canary}.corp.invalid:5432/users"}}}]}'''

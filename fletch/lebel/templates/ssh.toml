@@ -1,0 +1,12 @@
+# Lebel template: an SSH server that never lets anyone in. It completes the version exchange, offers OpenSSH's
+# algorithm lists, records the client's version string and HASSH, then hangs up. Tools have stable HASSH values,
+# so this links scans across addresses. No authentication, no shell: there is nothing behind it.
+schema = 2
+kind = "ssh"
+name = "ssh-bastion"
+port = 2222
+version = "SSH-2.0-OpenSSH_8.2p1 Ubuntu-4ubuntu0.5"
+
+# Optional: override the algorithm lists the decoy offers (defaults match OpenSSH 8.2).
+# [algorithms]
+# kex = "curve25519-sha256,diffie-hellman-group14-sha256"

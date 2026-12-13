@@ -1,0 +1,64 @@
+# Lebel template: an internal FTP drop with anonymous login "allowed" and an enticing listing.
+# There is no data channel: PASV/LIST answer with a plausible failure, so nothing is ever transferred.
+# USER and PASS are logged (PASS per capture.secrets: hashed by default).
+schema = 2
+kind = "tcp"
+name = "ftp-backup"
+port = 2121
+framing = "line"
+greeting = "220 (vsFTPd 3.0.3)\r\n"
+
+[[reply]]
+match = "USER"
+event = "auth"
+send = "331 Please specify the password.\r\n"
+
+[[reply]]
+match = "PASS"
+secret = true
+event = "auth"
+send = "230 Login successful.\r\n"
+
+[[reply]]
+match = "SYST"
+event = "recon"
+send = "215 UNIX Type: L8\r\n"
+
+[[reply]]
+match = "PWD"
+event = "recon"
+send = "257 \"/backups/finance-{canary}\" is the current directory\r\n"
+
+[[reply]]
+match = "FEAT"
+event = "recon"
+send = "211-Features:\r\n EPSV\r\n PASV\r\n SIZE\r\n UTF8\r\n211 End\r\n"
+
+[[reply]]
+match = "PASV"
+event = "hit"
+send = "425 Security: Bad IP connecting.\r\n"
+
+[[reply]]
+match = "EPSV"
+event = "hit"
+send = "425 Security: Bad IP connecting.\r\n"
+
+[[reply]]
+match = "LIST"
+event = "hit"
+send = "425 Use PORT or PASV first.\r\n"
+
+[[reply]]
+match = "RETR"
+event = "hit"
+send = "425 Use PORT or PASV first.\r\n"
+
+[[reply]]
+match = "QUIT"
+send = "221 Goodbye.\r\n"
+close = true
+
+[[reply]]
+match = "*"
+send = "500 Unknown command.\r\n"
