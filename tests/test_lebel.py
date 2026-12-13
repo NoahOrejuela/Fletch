@@ -112,7 +112,7 @@ def http(port: int, raw: bytes, *, read_all=True, timeout=3) -> bytes:
                 out += chunk
                 if not read_all and b"\r\n\r\n" in out:
                     break
-        except (socket.timeout, ConnectionResetError):
+        except (socket.timeout, ConnectionError):  # reset on Linux, aborted on Windows: both mean dropped
             pass
         return out
 
