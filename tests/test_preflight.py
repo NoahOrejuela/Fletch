@@ -75,7 +75,11 @@ class Env:
 
 
 def checks(model, **kw):
-    return {c.level: c for c in reversed(preflight.server(model, **kw))}, preflight.server(model, **kw)
+    found = preflight.server(model, **kw)
+    return {c.level: c for c in reversed(found)}, found
+
+
+FAST = 6  # seconds: Windows takes about 2 s to refuse a connection to a closed local port
 
 
 class Suggestions(unittest.TestCase):
@@ -141,7 +145,7 @@ class Server(unittest.TestCase):
     def test_nothing_listening_fails_fast_with_exit_3(self):
         start = time.monotonic()
         by, _ = checks(Model(f"http://127.0.0.1:{free_port()}/v1", "m"))
-        self.assertLess(time.monotonic() - start, 3)
+        self.assertLess(time.monotonic() - start, FAST)
         self.assertEqual(by["fail"].code, 3)
         self.assertIn("nothing is listening", by["fail"].what)
         self.assertIn("FLETCH_BASE_URL", by["fail"].fix)
@@ -163,7 +167,8 @@ class Server(unittest.TestCase):
         self.addCleanup(srv.stop)
         by, _ = checks(Model(url, "qwen3.5-b4-16k"))
         self.assertEqual(by["fail"].code, 2)
-        self.assertIn('FLETCH_MODEL="qwen3.5-4b-16k"', by["fail"].fix)
+        self.assertIn('FLETCH_MODEL', by["fail"].fix)  # export or $env:, by platform
+        self.assertIn('"qwen3.5-4b-16k"', by["fail"].fix)
         self.assertNotIn(":latest?", by["fail"].fix)
 
     def test_ollama_needs_a_model_name(self):
@@ -221,7 +226,7 @@ class Gate(OperatorCase):
                 start = time.monotonic()
                 code, out, err = self.cli(*args)
                 self.assertEqual(code, 3, err)
-                self.assertLess(time.monotonic() - start, 3)
+                self.assertLess(time.monotonic() - start, FAST)
                 self.assertIn("nothing is listening", err)
                 self.assertNotIn("[unverified", err)
         self.assertFalse((self.state / "runs").exists())  # nothing ran, nothing was recorded
