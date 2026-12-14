@@ -1,17 +1,24 @@
-"""fletch: init, skills, tools, run, audit verify.
+"""fletch: init, doctor, skills, tools, run, bench, improve, report, intel, fingerprint, lebel, show, audit.
 Exit codes: 0 done, 1 not done (or problems found), 2 a mistake in what you gave it or in a config file, 3 a failure
-while running, 4 done but the finding needs human review, 130 interrupted."""
+while running (a model server that cannot be reached included), 4 done but the finding needs human review,
+130 interrupted.
+
+Mistakes get a suggestion rather than a traceback: a mistyped command or option names the near match, a missing
+operator folder says how to make one (and one in a parent folder is used), and commands that call a model check the
+server first (preflight.py), so a wrong URL or model name fails in seconds. --debug shows tracebacks."""
 
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
 
-from . import __version__, audit, config
+from . import __version__, audit, config, preflight
 from .model import Model
 from .policy import PolicyError, build_quiver
 from .runner import Runner, save
@@ -19,6 +26,63 @@ from .skills import SkillError
 from .tools import ConfigError, Registry, Tool
 
 DATA = Path(__file__).parent / "data"
+
+
+def suggest(message: str, options: set[str]) -> str:
+    """A hint for an argparse error: the near command, or the option a mistyped flag meant."""
+    m = re.search(r"invalid choice: '([^']*)' \(choose from (.*)\)", message)
+    if m:
+        choices = re.findall(r"'([^']*)'", m.group(2)) or [c.strip() for c in m.group(2).split(",")]
+        close = difflib.get_close_matches(m.group(1).lower(), choices, n=2, cutoff=0.5)
+        return f"did you mean {' or '.join(close)}?" if close else ""
+    m = re.search(r"unrecognized arguments: (.*)", message)
+    if not m:
+        return ""
+    hints = []
+    for tok in m.group(1).split():
+        flag = tok.split("=", 1)[0]
+        if flag.startswith("--"):
+            close = difflib.get_close_matches(flag, sorted(options), n=1, cutoff=0.6)
+            if close:
+                hints.append(f"{tok} -> {close[0]}")
+        elif flag.startswith("-") and len(flag) > 2 and "-" + flag in options:
+            hints.append(f"{tok} -> -{tok} (long options take two dashes)")
+        elif "--" + flag in options:
+            hints.append(f"{tok} -> --{tok}")
+    return "did you mean: " + "; ".join(hints) if hints else ""
+
+
+class Parser(argparse.ArgumentParser):
+    """argparse with suggestions for near misses."""
+
+    def options(self) -> set[str]:
+        opts = set(self._option_string_actions)
+        for action in self._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for sp in action.choices.values():
+                    opts |= sp.options() if isinstance(sp, Parser) else set(sp._option_string_actions)
+        return opts
+
+    def error(self, message):
+        hint = suggest(message, self.options())
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: error: {message}\n" + (f"  {hint}\n" if hint else ""))
+
+
+def _gate(*models, context_chars: int = 48_000) -> int:
+    """Check every model server the command will call before doing any work. 0 to go on, else the exit code."""
+    return preflight.require([m for m in models if m], context_chars=context_chars)
+
+
+def _main_model():
+    return (Model(), "model", "FLETCH")
+
+
+def _named(prefix: str, label: str):
+    if not os.environ.get(prefix + "_MODEL"):
+        return None
+    return (Model(os.environ.get(prefix + "_BASE_URL", ""), os.environ[prefix + "_MODEL"],
+                  os.environ.get(prefix + "_API_KEY", "")), label, prefix)
 
 
 def _approver(tool: Tool, args: dict) -> bool:
@@ -95,13 +159,18 @@ def cmd_run(a) -> int:
     state = Path(a.state)
     runner = Runner(model=Model(), registry=registry, skills=op.skills, quiver=quiver, core=op.core,
                     audit=audit.Audit(state / "audit.jsonl"), reason=a.reason, verifier=_verifier(),
-                    context_chars=a.context_chars)
+                    context_chars=a.context_chars)  # checks what was typed (a reason, say) before the server
+    if code := _gate(_main_model(), _named("FLETCH_VERIFY", "second-opinion model"), context_chars=a.context_chars):
+        return code
     run = runner.run(" ".join(a.task))
     path = save(run, state, op.skills)
     print(run.final or "(no report)")
     second = f"; second opinion: {run.second_verdict or 'none'} ({run.agreement})" if run.agreement else ""
     print(f"\n[skills: {' -> '.join(run.skills_used())}; verdict: {run.verdict or 'none'}; confidence: "
           f"{run.confidence}{second}{'; shadow' if run.shadow else ''}; record: {path}]", file=sys.stderr)
+    if run.error and not run.final:  # nothing to review: say what failed, not what the missing report lacks
+        print(f"[model server failed: {run.error}]\n[fletch doctor checks the server and the model]", file=sys.stderr)
+        return 3
     for gap in run.review.gaps:
         print(f"[unverified: {gap}]", file=sys.stderr)
     from .bench import context_warning
@@ -141,6 +210,8 @@ def cmd_bench(a) -> int:
     if not scenarios:
         print("no scenarios (operator/benchmarks/*.toml)", file=sys.stderr)
         return 2
+    if code := _gate(_main_model(), _named("FLETCH_VERIFY", "second-opinion model"), context_chars=a.context_chars):
+        return code
     model_name = Model().name or "(server default)"
     print(f"bench: {len(scenarios)} scenarios x {a.trials} trial(s), mode {a.mode}, model {model_name}, "
           f"context {a.context_chars} chars, shadow (nothing executes)", file=sys.stderr)
@@ -210,6 +281,10 @@ def cmd_improve(a) -> int:
     if os.environ.get("FLETCH_REFLECT_MODEL"):  # a stronger model to diagnose runs and write notes
         reflector = Model(os.environ.get("FLETCH_REFLECT_BASE_URL", ""), os.environ["FLETCH_REFLECT_MODEL"],
                           os.environ.get("FLETCH_REFLECT_API_KEY", ""))
+    if not a.revert:
+        if code := _gate(_main_model(), _named("FLETCH_REFLECT", "improver's reflector"),
+                         context_chars=a.context_chars):
+            return code
     imp = improve.Improver(op.root, Path(a.state), target=Model, reflector=reflector, trials=a.trials,
                            margin=a.margin, edits=a.edits, context_chars=a.context_chars, dry_run=a.dry_run,
                            log=lambda s: print(s, file=sys.stderr))
@@ -246,6 +321,10 @@ def cmd_report(a) -> int:
     if not a.no_model:
         model = Model(os.environ.get("FLETCH_REPORT_BASE_URL", ""), os.environ.get("FLETCH_REPORT_MODEL", ""),
                       os.environ.get("FLETCH_REPORT_API_KEY", ""))  # empty: falls back to FLETCH_BASE_URL / _MODEL
+        var = "FLETCH_REPORT" if os.environ.get("FLETCH_REPORT_MODEL") else "FLETCH"
+        if code := _gate((model, "report model", var)):
+            print("[or build without drafting: fletch report build CASE --no-model]", file=sys.stderr)
+            return code
     md, record = report.build(a.inputs[0], op, model=model, interactive=a.interactive, state=Path(a.state))
     out = Path(a.out or Path(a.inputs[0]).with_suffix(".report.md"))
     out.write_text(md, encoding="utf-8")
@@ -308,6 +387,11 @@ def cmd_lebel(a) -> int:
     return lebel_main(a.args)
 
 
+def cmd_doctor(a) -> int:
+    from . import doctor
+    return doctor.run(a.operator, a.state, context_chars=a.context_chars)
+
+
 def cmd_audit(a) -> int:
     ok, msg = audit.verify(Path(a.state) / "audit.jsonl")
     print(msg)
@@ -315,14 +399,19 @@ def cmd_audit(a) -> int:
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(prog="fletch", description="Skill-based defensive-security harness.")
+    p = Parser(prog="fletch", description="Skill-based defensive-security harness.")
     p.add_argument("--version", action="version", version=__version__)
+    p.add_argument("--debug", action="store_true", help="show tracebacks")
     p.add_argument("--operator", default="operator", help="operator folder (default ./operator)")
     p.add_argument("--state", default="state", help="state folder (default ./state)")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("init", help="copy a starter operator folder here")
     s.add_argument("dir", nargs="?", default=".")
     s.set_defaults(fn=cmd_init)
+    s = sub.add_parser("doctor", help="check everything a run needs (Python, operator folder, model server, model, "
+                                      "context window, intel, decoy ports) and print each fix")
+    s.add_argument("--context-chars", type=int, default=48_000, help="the budget you will run with (default 48000)")
+    s.set_defaults(fn=cmd_doctor)
     s = sub.add_parser("skills", help="list skills and each temperament's quiver; --lint for problems only")
     s.add_argument("--lint", action="store_true")
     s.set_defaults(fn=cmd_skills)
@@ -377,13 +466,28 @@ def main(argv=None) -> int:
     s.add_argument("action", choices=["verify"])
     s.set_defaults(fn=cmd_audit)
     a = p.parse_args(argv)
+    if a.cmd not in ("init", "lebel") and a.operator == "operator" and not config.is_operator(Path("operator")):
+        found = config.find_operator()  # run from a subfolder: use the operator folder above, as git finds .git
+        if found:
+            a.operator = str(found)
+            if a.state == "state":
+                a.state = str(found.parent / "state")
+            print(f"(using operator folder {found})", file=sys.stderr)
     try:
         return a.fn(a)
     except (SkillError, PolicyError, ConfigError, ValueError, OSError) as exc:
+        if a.debug:
+            raise
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130
+    except Exception as exc:  # a bug, not a mistake of the user's: say so, keep the traceback for --debug
+        if a.debug:
+            raise
+        print(f"error: {type(exc).__name__}: {exc}\n(unexpected; rerun with --debug for the traceback, and please "
+              "report it)", file=sys.stderr)
+        return 3
 
 
 if __name__ == "__main__":

@@ -46,6 +46,25 @@ def tls_context(profile: Profile):
     return _tls(profile.tls_cert, profile.tls_key)
 
 
+def bind_hint(bind: str, port: int, exc: OSError) -> str:
+    """What to do about a port that would not bind: the nearest free one, or why a low port is refused."""
+    import errno
+    import socket
+    if exc.errno in (errno.EACCES, errno.EPERM) and 0 < port < 1024:
+        alt = port + 8000 if port < 1000 else 8000 + port % 1000
+        return f" (ports below 1024 need root or CAP_NET_BIND_SERVICE; try port = {alt})"
+    if exc.errno not in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", -1), 10048):
+        return ""
+    for candidate in range(port + 1, min(port + 50, 65536)):
+        with socket.socket() as s:
+            try:
+                s.bind((bind, candidate))
+            except OSError:
+                continue
+        return f" (in use, by a running hive? `lebel status`; the next free port is {candidate})"
+    return " (in use)"
+
+
 def raw_path(log: str) -> str:
     root, ext = os.path.splitext(log)
     return root + ".raw" + (ext or ".jsonl")
@@ -171,7 +190,8 @@ class Supervisor:
             try:
                 port = await self._listen(p)
             except OSError as exc:
-                reason = f"cannot start on {self.hive.bind}:{p.port}: {exc.strerror or exc}"
+                reason = (f"cannot start on {self.hive.bind}:{p.port}: {exc.strerror or exc}"
+                          f"{bind_hint(self.hive.bind, p.port, exc)}")
                 self._lifecycle(p, "error", p.port, reason)
                 self._set(p.name, "error", reason, save=False)
                 failed = True
