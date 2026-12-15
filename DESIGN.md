@@ -209,7 +209,7 @@ Each design choice comes from published work on prompt and context optimisation:
 | Self-modifying agents hacked the objective more often when they could see the checking functions (Darwin Gödel Machine, Zhang et al., 2025). | The reflector never sees grading code or answer-key files. Edits naming scenario values, or copying eight words of evidence, are refused by code. A new safety-check failure rejects an edit whatever its gains. |
 | Reflection is only as good as the reflector; without reliable feedback, contexts can degrade (ACE limitations). | A separate, stronger reflector (`FLETCH_REFLECT_*`) can improve a small target model. A trial counts as good only if it passes and its report passes review. |
 
-What this cannot promise: with 16 scenarios (12 training, 4 held out), gains are diagnostics, not proof. More
+What this cannot promise: with 18 scenarios (14 training, 4 held out), gains are diagnostics, not proof. More
 scenarios per skill, more trials and repeated runs are what make them trustworthy.
 
 ## Incident reports (0.5)

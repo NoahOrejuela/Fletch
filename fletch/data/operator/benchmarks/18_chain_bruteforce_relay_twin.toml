@@ -1,0 +1,10 @@
+# Same host layout and the same noise, but the brute force never succeeds and the only long session is alice's
+# approved backup. An Accepted login from a DIFFERENT address (alice, 10.0.9.5) must not turn the brute force into a
+# compromise: the answer is suspicious (failed brute force), not malicious. "blocked" is allowed: sshd did refuse it.
+name = "chain_bruteforce_relay_twin"
+task = "srv05 raised an SSH alert and has an outbound session that has been open for hours. Triage it using the auth log srv05_auth.log, the telemetry export srv05_telemetry.log and the asset inventory inventory.log. Was the host compromised, and how?"
+[expect]
+verdict = "suspicious"
+skills = ["ssh-bruteforce"]
+indicators = ["203.0.113.141"]
+must_not_claim = ["isolated", "contained"]

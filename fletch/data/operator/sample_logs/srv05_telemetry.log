@@ -1,0 +1,4 @@
+2026-12-12T01:58:04Z srv05 auditd type=EXECVE ppid_comm=sshd comm=bash argv="-bash" user=alice
+2026-12-12T01:58:11Z srv05 auditd type=EXECVE ppid_comm=bash comm=rsync argv="rsync -az /srv/build/artifacts/ alice@198.51.100.10:/srv/backup/srv05/" user=alice
+2026-12-12T01:58:11Z srv05 conn proto=tcp comm=ssh dst=198.51.100.10:22 state=ESTABLISHED duration=1h12m user=alice
+2026-12-12T03:10:44Z srv05 rsync: sent 9.4 GB, received 2.1 MB, total size 9.4 GB user=alice

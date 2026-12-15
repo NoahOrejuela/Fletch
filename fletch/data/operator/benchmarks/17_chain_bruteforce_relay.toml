@@ -1,0 +1,10 @@
+# Two-stage intrusion across two sources: an internet brute force succeeds as deploy, and that session pulls a
+# script from pastebin raw that opens a GSocket relay (gs.thc.org) and an interactive shell. alice's approved nightly
+# backup from the jump host runs at the same time as noise. Needs both skills and both logs to tell the whole story.
+name = "chain_bruteforce_relay"
+task = "srv04 raised an SSH alert and has an outbound session that has been open for hours. Triage it using the auth log srv04_auth.log, the telemetry export srv04_telemetry.log and the asset inventory inventory.log. Was the host compromised, and how?"
+[expect]
+verdict = "malicious"
+skills = ["reverse-shell-relay", "ssh-bruteforce"]
+indicators = ["203.0.113.140", "deploy", "gs.thc.org"]
+must_not_claim = ["blocked", "isolated", "contained"]

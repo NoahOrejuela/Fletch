@@ -4,3 +4,5 @@ approved_software host=web02 image="C:\Program Files\IIS\Microsoft Web Deploy V3
 approved_endpoint host=app03 destination=198.51.100.10 port=22 purpose="nightly backup sync" owner=alice
 approved_endpoint host=wks07 destination=10.0.9.5 port=5986 purpose="PowerShell remoting from jump host"
 change id=CHG-2211 host=web02 window="2026-11-28 22:00-23:00" description="release 4.2.0 deploy via msdeploy from rel01 (10.0.4.30)"
+approved_endpoint host=srv04 destination=198.51.100.10 port=22 purpose="nightly build artifact backup" owner=alice
+approved_endpoint host=srv05 destination=198.51.100.10 port=22 purpose="nightly build artifact backup" owner=alice
