@@ -10,7 +10,7 @@ A skill-based harness for **defensive security work on self-hosted models** (GLM
 behind an OpenAI-compatible server), built around a quiver of skills: each skill is one folder holding one
 procedure, and a small core decides which skills a run may draw and enforces every boundary in code.
 
-Standard-library Python 3.11+, no dependencies. Status: **0.7.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
+Standard-library Python 3.11+, no dependencies. Status: **0.8.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
 code, a bench, an improver, an incident report builder with framework fingerprinting, and Lebel decoys with forensic
 telemetry. Beacon, plugins and unattended mode come in later releases (see [DESIGN.md](DESIGN.md)).
 
@@ -24,6 +24,7 @@ fletch tools                      # what each temperament lets a run use
 
 export FLETCH_BASE_URL=http://localhost:8000/v1   # vLLM, llama.cpp server, SGLang, Ollama...
 export FLETCH_MODEL=<model name your server expects>
+fletch doctor                     # checks the server, the model, its context window, the folders; prints each fix
 fletch run "A PowerShell script ran on wks07. Telemetry in wks07_revshell.log, inventory in inventory.log."
 fletch run "..." --temperament high --reason "IR-2026-117" --quiver triage,fruitshell,ir-malware-host
 fletch run "..." --temperament high --reason "IR-2026-117" --shadow   # every check, nothing executed
@@ -42,6 +43,7 @@ pip install -e .
 python -m fletch init              # `python -m fletch` works wherever `fletch` does
 $env:FLETCH_BASE_URL = "http://localhost:11434/v1"
 $env:FLETCH_MODEL = "qwen3:1.7b"
+python -m fletch doctor            # prints PowerShell fixes for anything it finds
 python -m fletch bench --trials 3 --context-chars 24000
 ```
 
@@ -49,8 +51,21 @@ With a per-user install (`pip` says "Defaulting to user installation"), the `fle
 that is not on PATH: use `python -m fletch`, or add the folder that
 `python -c "import sysconfig; print(sysconfig.get_path('scripts', 'nt_user'))"` prints to your PATH.
 
+### When something is wrong
+
+`fletch doctor` checks everything a run needs and prints the fix for each problem, as a command for your shell:
+Python, whether `fletch` is on PATH, the operator folder and its lint, the state folder, the model server (reachable,
+API key, the model name on it, with "did you mean" for a misspelling), the context window the server will really use
+(Ollama's Modelfile `num_ctx`, vLLM's `max_model_len`, llama.cpp's `n_ctx`) against what a stage needs, the optional
+second-opinion, report and reflector models, the intel set and Lebel's ports.
+
+`run`, `bench`, `improve` and `report build` make the server checks first, so a wrong URL or model name stops in
+seconds, before any trial. A mistyped command or option gets the near match (`skils`, `-lint`, `--trails`); run
+from a subfolder, Fletch uses the operator folder above it; `--debug` shows tracebacks.
+
 `python -m unittest discover -s tests` runs the tests. Exit codes: 0 done, 1 not done, 2 a mistake in what you gave
-it or in a config file, 3 the model server failed, 4 done but the finding needs human review, 130 interrupted.
+it or in a config file, 3 a failure while running (a model server that cannot be reached included), 4 done but the
+finding needs human review, 130 interrupted.
 
 ## Benchmarking a model
 

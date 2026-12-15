@@ -40,8 +40,42 @@ class Operator:
         return out
 
 
+class MissingOperator(ValueError):
+    """No operator folder where one was expected; the message says what to do."""
+
+
+def is_operator(path: Path) -> bool:
+    return (path / "tools.toml").is_file()
+
+
+def find_operator(start: Path | None = None, levels: int = 4) -> Path | None:
+    """An operator/ folder here or in a parent (as git finds .git), for running from a subfolder."""
+    here = (start or Path.cwd()).resolve()
+    for d in [here, *here.parents][: levels + 1]:
+        if is_operator(d / "operator"):
+            return d / "operator"
+    return None
+
+
+def nearby(start: Path | None = None) -> list[Path]:
+    """operator/ folders one level down: the usual result of unpacking a download into its own folder."""
+    here = start or Path.cwd()
+    try:
+        return sorted(d / "operator" for d in here.iterdir() if d.is_dir() and is_operator(d / "operator"))[:3]
+    except OSError:
+        return []
+
+
 def load(root: str | Path) -> Operator:
     root = Path(root)
+    if not is_operator(root):
+        where = "nothing there" if not root.exists() else "it has no tools.toml"
+        hint = ""
+        found = nearby()
+        if found:
+            hint = " Found one at " + ", ".join(str(f) for f in found) + ": pass --operator PATH or cd into its folder."
+        raise MissingOperator(f"no operator folder at {root} ({where}). Run `fletch init` to create one here, or "
+                              f"pass --operator PATH.{hint}")
     core = root / "core.md"
     return Operator(root=root, core=core.read_text(encoding="utf-8") if core.is_file() else "",
                     tools=load_tools(root / "tools.toml"), levels=load_temperaments(root / "temperament.toml"),
