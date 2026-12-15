@@ -21,7 +21,7 @@ BULLET = re.compile(r"^- \[N(\d+)\](?: \(\+(\d+)/-(\d+)\))? (.+)$")
 HEADER = ("<!-- Playbook bullets [N#] are managed by `fletch improve`. Lines without an id are yours and never "
           "touched. next: N{next} -->")
 HEADER_RE = re.compile(r"^<!-- Playbook bullets .* next: N(\d+) -->$")
-MAX_BULLET = 300  # characters of text per bullet: Cold Weld's per-edit cap, kept
+MAX_BULLET = 300  # characters of text per bullet: keeps each improver edit small enough to review
 OPS = ("add", "replace", "remove")
 
 

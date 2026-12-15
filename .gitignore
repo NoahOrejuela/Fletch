@@ -5,3 +5,8 @@ build/
 dist/
 /state/
 /operator/
+.venv/
+venv/
+.env
+.idea/
+.vscode/

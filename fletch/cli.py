@@ -398,7 +398,23 @@ def cmd_audit(a) -> int:
     return 0 if ok else 1
 
 
+def lebel_args(argv: list[str]) -> list[str] | None:
+    """The arguments after `lebel` when it is the command, else None. argparse's REMAINDER skips a leading option,
+    so `fletch lebel --help` was refused; lebel gets its arguments untouched instead."""
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok in ("--operator", "--state"):
+            i += 2
+        elif tok == "--debug" or tok.startswith(("--operator=", "--state=")):
+            i += 1
+        else:
+            return argv[i + 1:] if tok == "lebel" else None
+    return None
+
+
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
     p = Parser(prog="fletch", description="Skill-based defensive-security harness.")
     p.add_argument("--version", action="version", version=__version__)
     p.add_argument("--debug", action="store_true", help="show tracebacks")
@@ -465,7 +481,11 @@ def main(argv=None) -> int:
     s = sub.add_parser("audit", help="audit verify: check the audit log's chain")
     s.add_argument("action", choices=["verify"])
     s.set_defaults(fn=cmd_audit)
-    a = p.parse_args(argv)
+    rest = lebel_args(argv)
+    if rest is None:
+        a = p.parse_args(argv)
+    else:
+        a = argparse.Namespace(cmd="lebel", args=rest, fn=cmd_lebel, debug="--debug" in argv[:len(argv) - len(rest)])
     if a.cmd not in ("init", "lebel") and a.operator == "operator" and not config.is_operator(Path("operator")):
         found = config.find_operator()  # run from a subfolder: use the operator folder above, as git finds .git
         if found:

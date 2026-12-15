@@ -84,6 +84,15 @@ class EndToEnd(OperatorCase):
         self.assertIn("unknown tool 'nope'", out)
         self.assertEqual(self.cli("run", "x")[0], 2)  # a run never starts on a broken operator folder
 
+    def test_lebel_help_reaches_lebel(self):
+        # argparse's REMAINDER used to drop a leading option, so `fletch lebel --help` was an error
+        for args in (["lebel", "--help"], ["--debug", "lebel", "-h"], ["lebel", "run", "--help"]):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                main(args)
+            self.assertEqual(ctx.exception.code, 0, err.getvalue())
+            self.assertIn("usage: fletch lebel", out.getvalue())
+
     def test_high_needs_a_reason(self):
         code, _, err = self.cli("run", "x", "--temperament", "high")
         self.assertEqual(code, 2)
