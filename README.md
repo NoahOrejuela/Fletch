@@ -4,6 +4,13 @@
 
 <p align="center"><b>Skill-based defensive security harness for self-hosted models</b></p>
 
+<p align="center">
+  <a href="https://github.com/NoahOrejuela/Fletch/actions/workflows/tests.yml"><img src="https://github.com/NoahOrejuela/Fletch/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
+  <img src="https://img.shields.io/badge/python-3.11%2B-black" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/dependencies-none-black" alt="no dependencies">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-black" alt="MIT"></a>
+</p>
+
 # Fletch
 
 A skill-based harness for **defensive security work on self-hosted models** (GLM, quantized DeepSeek, anything
@@ -14,9 +21,22 @@ Standard-library Python 3.11+, no dependencies. Status: **0.8.0**: the core, evi
 code, a bench, an improver, an incident report builder with framework fingerprinting, and Lebel decoys with forensic
 telemetry. Beacon, plugins and unattended mode come in later releases (see [DESIGN.md](DESIGN.md)).
 
+**Early software.** It is built to be tried, poked and broken: expect rough edges, and open an issue with the output of
+`fletch doctor` when something misbehaves. The design is in [DESIGN.md](DESIGN.md).
+
+## What you need
+
+- Python 3.11 or newer. Nothing else to install.
+- For `run`, `bench`, `improve` and `report build`: a model behind an OpenAI-compatible server (llama.cpp's
+  `llama-server`, Ollama, vLLM, SGLang...). There is a worked Ollama path for a small model in
+  [Small models](#small-models-qwen3-17b-with-ollama).
+- For everything else (`init`, `skills`, `tools`, `fingerprint`, `lebel`): no model at all.
+
 ## Quickstart
 
 ```bash
+git clone https://github.com/NoahOrejuela/Fletch && cd Fletch
+python -m venv .venv && source .venv/bin/activate   # optional; on Windows see below
 pip install -e .
 fletch init                       # ./operator (everything you control) and ./state
 fletch skills --lint              # each temperament's quiver and tool ceiling, plus any problems
@@ -33,6 +53,25 @@ fletch run "..." --temperament high --reason "IR-2026-117" --shadow   # every ch
 export FLETCH_VERIFY_BASE_URL=http://localhost:8001/v1 FLETCH_VERIFY_MODEL=<second model>
 fletch audit verify
 ```
+
+### No model yet? Poke a decoy
+
+Lebel, the decoy part, needs no model. This stands up a fake internal API on `127.0.0.1:8080`, touches it, and reads
+back what it recorded:
+
+```bash
+fletch lebel new internal-api -o decoys    # a fake internal REST user directory, with bait
+fletch lebel lint decoys
+fletch lebel run decoys                    # foreground; leave it running, Ctrl-C to stop
+
+# in a second terminal:
+curl http://127.0.0.1:8080/
+curl -A sqlmap/1.7 http://127.0.0.1:8080/actuator/env     # the bait carries a canary id
+fletch lebel report lebel.jsonl            # who touched what, client fingerprints, the hash-chained log
+fletch lebel verify lebel.jsonl
+```
+
+See [Decoys (Lebel)](#decoys-lebel) for the other templates (Redis, FTP, SSH, Kubernetes API, IAM cache).
 
 ### Windows
 
@@ -66,6 +105,9 @@ from a subfolder, Fletch uses the operator folder above it; `--debug` shows trac
 `python -m unittest discover -s tests` runs the tests. Exit codes: 0 done, 1 not done, 2 a mistake in what you gave
 it or in a config file, 3 a failure while running (a model server that cannot be reached included), 4 done but the
 finding needs human review, 130 interrupted.
+
+Still stuck? [Open an issue](https://github.com/NoahOrejuela/Fletch/issues) with the output of `fletch doctor` and,
+for a crash, the same command rerun with `--debug` (`fletch --debug run ...`).
 
 ## Benchmarking a model
 
@@ -286,6 +328,20 @@ Frontmatter is a strict subset of YAML: one `key: value` per line, values a scal
 anything with punctuation. Anything else is refused. `name` and `description` follow Anthropic's SKILL.md format,
 so the folder stays readable elsewhere. A skill never defines tools; it names operator tools, and the temperament
 still decides whether they exist.
+
+## Responsible use
+
+Fletch is for defensive work: investigating logs and hosts you are authorised to look at, and decoys on infrastructure
+you own. Lebel decoys listen on `127.0.0.1` unless you change `bind`, serve only static bait, and `lebel lint` refuses
+private keys and live-looking credentials; do not put real secrets in a profile. Tools that change anything (blocking
+a destination, isolating a host, deploying a decoy) are gated by the temperament and `scope.toml`, and the starter
+response tools only print what they would do. Review them before you point Fletch at anything real. Fingerprinting
+names tooling, never an actor, and a finding flagged for human review (exit code 4) wants a human.
+
+## Contributing
+
+Bug reports, a failing `fletch doctor`, bench results for a model you tried and new skills are all welcome; see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Brand
 
