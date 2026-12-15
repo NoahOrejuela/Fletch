@@ -23,10 +23,16 @@ SECOND_OPINION_CHARS = 24_000
 
 
 def read_verdict(report: str) -> str:
-    for line in report.splitlines():
+    lines = report.splitlines()
+    for i, line in enumerate(lines):
         m = re.match(r"\s*(?:#+\s*)?\**verdict\**\s*:?\**\s*(\w+)", line, re.I)
         if m and m.group(1).lower() in VERDICTS:
             return m.group(1).lower()
+        if re.fullmatch(r"\s*(?:#+\s*)?\**verdict\**\s*:?\s*\**\s*", line, re.I):  # a header, the word below it
+            below = next((x for x in lines[i + 1:] if x.strip()), "")
+            w = re.match(r"\s*\**\s*(\w+)\s*\**\s*\.?\s*$", below)
+            if w and w.group(1).lower() in VERDICTS:
+                return w.group(1).lower()
     return ""
 
 
