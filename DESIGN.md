@@ -248,6 +248,36 @@ scenarios per skill, more trials and repeated runs are what make them trustworth
 - **Structure.** The common questions of IR reporting (what happened and when, root cause and how it is known, what
   was done and remains, lessons learned) and the detect / respond / recover phases of NIST SP 800-61r3.
 
+## Unattended mode (0.10)
+
+Alerts become runs with nobody at the terminal (`fletch watch`); the decision of what may happen without a person is
+the operator's, written per rule in `unattended.toml`, and nowhere else.
+
+- **Where autonomy comes from.** The registry has one hook, `decide`, set only in unattended runs. Every change or
+  probe the temperament allows goes to it, whatever the temperament's approval setting: it returns True for a tool on
+  the rule's `auto` list, inside its argument bounds and the budgets, with no `state/STOP`; otherwise it queues the
+  call and returns the message the model sees. Scope and argument checks run before it, so a rule cannot widen them.
+  An approval is audited as `rule`, a person's as `approval_by`, an expiry's as `expiry`.
+- **One test for matching and bounds.** `fits()` decides both whether an alert matches a rule and whether an argument
+  is inside a bound: values, lists, address ranges, and tables of min, max, contains, pattern, in_cidr, not_in_cidr. A
+  missing value never fits, so bounds fail closed.
+- **Alerts as data.** Fields filled into a rule's task are single-line, quoted and cut to 120 characters; the alert
+  follows as JSON marked as evidence. A field cannot choose the rule, the temperament or the autonomy.
+- **Crash safety.** Claim by rename; a per-alert crash count saved before the run; parking after two crashes. An
+  autonomous action and its undo are saved to the ledger when the call is approved, before the run continues. The
+  ledger is written whole or not at all; a corrupt one is kept aside, logged, and replaced. One lock for every OS (a
+  file created exclusively with the holder's pid; a dead holder's lock is taken over). The audit log locks on Windows
+  too now, as `fletch queue approve` may write while the watcher does.
+- **The queue.** One file per action, created exclusively; the same pending action is never queued twice. Approval
+  is serialised, refused under STOP, after expiry, or when tools, temperaments, scope or rules changed since queueing
+  (a fingerprint of those files), and runs through every check again.
+- **Decoy hits.** The telemetry decoys write (where `lebel_deploy` points, or `lebel_log`) is read from the last
+  offset; the first pass only marks the end; a rotated file is read from its start; a half-written line waits; at
+  most 50 alerts a pass. Lines with `canary_seen`, `intel` or `cross_decoy` become alerts.
+- **Not adopted from the design this follows:** playbook sections (skills carry their own), a storage ceiling, beacon
+  and plugin pins (Fletch has none of these). The notifier is a tools.toml tool rather than a separate command list,
+  so it is held to the same program and argument rules.
+
 ## Roadmap
 
 | PR | Contents |
@@ -257,7 +287,8 @@ scenarios per skill, more trials and repeated runs are what make them trustworth
 | 0.3 | Bench: 16 scenarios with routing expectations, staged and static modes, the metrics above. Skills added for them: ssh-bruteforce, ransomware-llm, aspx-webshell, reverse-shell-relay. `<think>` stripping for Qwen3-style models. |
 | 4 | More skills (credential dumping, implants, tunnels, miners, supply chain, cloud) as decision flows, with a malicious case and benign twin each. Chained-incident scenarios; the free-swap comparison mode. |
 | 5 | Beacon. Per-skill deterministic validators (a check script a skill ships, run on recorded evidence). |
-| 0.9 (this) | Decision-path check: the report's `Path:` walked through the skill's tree by code; high confidence requires it; tree lint; `path_rate` in bench. The base for unattended mode, where actions key on high confidence. |
+| 0.10 (this) | Unattended mode: `fletch watch` and `fletch queue`, rule-granted mid-run autonomy bounded per argument, budgets, expiry with retried undo, kill switch, crash-safe claims, a lock for every OS, decoy hits as alerts, a notifier tool, heartbeat and `doctor` checks. |
+| 0.9 | Decision-path check: the report's `Path:` walked through the skill's tree by code; high confidence requires it; tree lint; `path_rate` in bench. The base for unattended mode, where actions key on high confidence. |
 | 0.8 | Error tolerance: `fletch doctor`; model-server checks before run, bench, improve and report build (reachable, API key, model present with near-match suggestions, real context window for Ollama, vLLM and llama.cpp); near-match suggestions for commands and options; operator folder found from subfolders; `--debug`; Lebel names a free port. |
 | 0.6 | Lebel decoys in the fletch package: one asyncio loop for the hive, a small HTTP/1.1 implementation in place of http.server, batched telemetry, Windows-safe detached control, `deception` skill and five tools, bind address checked against scope. |
 | 0.7 | Lebel forensics: hash-chained telemetry with `verify`, connection sessions and request rhythm, HTTP header-order fingerprints with `ua_mismatch`, JA4 + SNI from any ClientHello (TLS decoys handshake over memory buffers), payload indicators, `{trace}` canaries with `leaked_from` and cross-decoy reuse, live framework tagging, TCP traits on Linux, opt-in raw capture. |
@@ -265,5 +296,5 @@ scenarios per skill, more trials and repeated runs are what make them trustworth
 | next | Per-framework skills from each framework's source-code signals (home folders, config keys, process trees), with bench scenarios built from the project's test captures and benign data. |
 | 0.4 | Improver: reflective, itemized edits to skill notes, gated on training scenarios, held-out test split, rejected-edit buffer, leak checks, revert. |
 | 7 | Plugins and skill packs from GitHub, MCP over stdio. Optional OS sandbox per tool (bubblewrap). |
-| 8 | Unattended mode (rules may name a starting skill and a quiver), approval queue, canaries, storage. |
+| next | Pursuit of high-confidence malicious verdicts (scope, preserve, contain, verify) with a live case log; escalation and a vetted tool catalog for confident suspicious verdicts. |
 | later | Model tier per stage (a small model for triage, a larger one for procedures); resume a run from its last handoff; fenced-JSON text tool protocol; `doctor`. |

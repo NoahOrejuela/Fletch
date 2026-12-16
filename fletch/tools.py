@@ -86,6 +86,7 @@ class Tool:
 
 
 Approver = Callable[[Tool, dict], bool]
+Decider = Callable[[Tool, dict], "bool | str"]  # unattended: True runs the call; a string queues it, and says why
 
 
 def deny_all(tool: Tool, args: dict) -> bool:
@@ -205,6 +206,9 @@ class Registry:
     dry_run: bool = False  # change and probe calls are checked but not executed (improve, bench)
     until: float | None = None  # monotonic deadline; no tool runs past it
     on_call: Callable[[dict], None] = field(default=lambda rec: None)
+    # Unattended runs: every change or probe the temperament allows goes to this, whatever the temperament's own
+    # approval setting, so autonomy is granted by an unattended rule and nowhere else.
+    decide: Decider | None = None
 
     scope: Scope | None = None  # None: every scope-checked argument is refused (fail-closed)
 
@@ -233,7 +237,7 @@ class Registry:
         return [self.tools[n].schema() for n in sorted(names) if n in self.tools]
 
     def call(self, name: str, args: dict, visible: frozenset[str]) -> tuple[str, str, list[str]]:
-        """Returns (status, text, argv). status: ok | failed | denied | dry_run.
+        """Returns (status, text, argv). status: ok | failed | denied | dry_run | queued.
         Raises ToolError for a bad call and ScopeViolation for an asset outside the scope, before anything runs."""
         if name not in visible or name not in self.tools:
             raise ToolError(f"no tool named '{name}' in this stage. Available: {', '.join(sorted(visible))}")
@@ -245,7 +249,14 @@ class Registry:
             self.on_call({"tool": name, "args": args, "risk": tool.risk, "status": "scope_violation", "why": str(exc)})
             raise
         how = self.temperament.approval_for(tool.risk)
-        if how == "ask" and not self.dry_run:
+        if how != "deny" and tool.risk != "read" and self.decide is not None and not self.dry_run:
+            decision = self.decide(tool, args)
+            if decision is not True:  # queued for a person: the model must not take it as done
+                self.on_call({"tool": name, "args": args, "risk": tool.risk, "approval": "queued", "dry_run": False,
+                              "status": "queued", "why": str(decision)})
+                return "queued", str(decision), argv
+            how = "rule"  # an unattended rule allowed it: no person said yes
+        elif how == "ask" and not self.dry_run:
             how = "auto" if self.approve(tool, args) else "deny"
         record = {"tool": name, "args": args, "risk": tool.risk, "approval": how, "dry_run": self.dry_run}
         if how == "deny":
