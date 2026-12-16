@@ -17,7 +17,7 @@ A skill-based harness for **defensive security work on self-hosted models** (GLM
 behind an OpenAI-compatible server), built around a quiver of skills: each skill is one folder holding one
 procedure, and a small core decides which skills a run may draw and enforces every boundary in code.
 
-Standard-library Python 3.11+, no dependencies. Status: **0.10.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
+Standard-library Python 3.11+, no dependencies. Status: **0.11.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
 code, a bench, an improver, an incident report builder with framework fingerprinting, and Lebel decoys with forensic
 telemetry. Beacon, plugins and unattended mode come in later releases (see [DESIGN.md](DESIGN.md)).
 
@@ -277,6 +277,34 @@ the run goes on, so a kill mid-run still counts it and still undoes it. One watc
 alert's result (verdict, confidence, decision path, second opinion, what ran on its own, what was queued) lands in
 `state/inbox/done/<alert>.result.json`, and `sink` names a tool to run with it (a script that posts to your chat).
 `fletch doctor` says when the watcher last ran, and lists pending approvals, parked alerts and failing undos.
+
+### Following a case
+
+Each alert's run is a case, and every audit line it writes carries the case id, so the hash-chained audit log is the
+case log. `fletch follow` shows it as it is written:
+
+```
+$ fletch follow a1
+08:45:46  CASE     a1 · alert a1.json · rule shell · temperament high
+08:45:46  READ     read_log file=wks07_revshell.log
+08:45:46  INTENT   model says: "The relay to 203.0.113.66 is live; blocking it, then isolating wks07."
+08:45:46  ACTION   block_destination host=wks07 address=203.0.113.66 · on its own, rule shell
+08:45:46  RESULT   block_destination host=wks07 address=203.0.113.66 · ok · on its own (rule)
+08:45:46  NOTICE   isolate_host host=wks07 in 120 s · fletch case hold a1 to stop it
+08:47:46  RESULT   isolate_host host=wks07 · ok · on its own (rule)
+08:47:47  VERDICT  malicious · confidence high · path ok M1 · second model agree
+08:47:47  DONE     2 action(s) on its own, 0 queued
+```
+
+Every line but INTENT is a fact code recorded (a tool's exit status, the rule's decision, the review); the model's
+own words appear only as INTENT, so the log never says something was done because the model said so. `fletch follow`
+with no case shows every case; it checks the audit chain first and warns if it was edited.
+
+**Announce, then act.** A tool with `notice_seconds` in tools.toml (the starter gives `isolate_host` 120) is announced
+before an autonomous call runs it. `fletch case hold ID` during that time, or `state/STOP`, turns it into a queued
+action instead; a held case queues every autonomous action until `fletch case resume ID`. The notifier tool (`sink`)
+is run for notices and holds too (`notify` in unattended.toml), so a person who is not watching still has the window.
+`fletch case list` and `fletch case show ID` give the cases and their records.
 
 ## Improving skills
 

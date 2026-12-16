@@ -18,7 +18,8 @@ max_auto_actions_per_hour = 6     # all rules together; beyond this, autonomous 
 model_failures_before_pause = 3   # model-server failures in a row before pausing...
 pause_minutes = 15                # ...for this long, instead of failing every alert
 lebel_alerts = true               # a decoy line with canary_seen, intel or cross_decoy becomes an alert (source = "lebel")
-# sink = "notify"                 # a tools.toml tool with one string argument `result`, run after each alert
+# sink = "notify"                 # a tools.toml tool with one string argument `result`, given a small JSON file
+# notify = ["notice", "result"]   # when the sink runs: notice (an action announced), held, queued, result
 
 # An autonomous change expires: when `auto` runs the tool on the left, its undo runs after the given time, with the
 # arguments the undo tool shares with the change. A failed undo is retried every 10 minutes until it works.

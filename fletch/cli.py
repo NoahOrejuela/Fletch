@@ -268,6 +268,54 @@ def cmd_queue(a) -> int:
     return code
 
 
+def cmd_follow(a) -> int:
+    """The case log, live: one case until its run is done, or every case as it happens."""
+    from . import cases
+    if a.case:
+        cases.check_id(a.case)
+        if cases.read(Path(a.state), a.case) is None:
+            raise cases.CaseError(f"no case '{a.case}' (see `fletch case list`)")
+    print(f"following {'case ' + a.case if a.case else 'every case'} in {Path(a.state) / 'audit.jsonl'}"
+          + ("" if a.no_wait else " (Ctrl-C to stop)"), file=sys.stderr)
+    return cases.follow(Path(a.state) / "audit.jsonl", a.case, wait=not a.no_wait)
+
+
+def cmd_case(a) -> int:
+    from . import cases
+    state = Path(a.state)
+    who = os.environ.get("USER") or os.environ.get("USERNAME") or "operator"
+    if a.action == "list":
+        recs = cases.listing(state)
+        for r in recs[-a.last:]:
+            flags = " · HELD" if r.get("held") else ""
+            verdict = f"{r.get('verdict') or '-'} / {r.get('confidence') or '-'}" if r.get("status") == "done" else ""
+            print(f"{r.get('id'):<32} {r.get('status', '?'):<8} {verdict:<22} rule {r.get('rule', '?')} · "
+                  f"{r.get('auto', 0)} on its own, {r.get('queued', 0)} queued · opened {r.get('opened', '')}{flags}")
+        if not recs:
+            print("no cases yet: unattended runs open them (fletch watch)")
+        return 0
+    if not a.case:
+        print(f"name a case: fletch case {a.action} ID", file=sys.stderr)
+        return 2
+    cases.check_id(a.case)
+    if cases.read(state, a.case) is None:
+        raise cases.CaseError(f"no case '{a.case}' (see `fletch case list`)")
+    if a.action == "show":
+        print(json.dumps(cases.read(state, a.case), indent=1))
+        return cases.follow(state / "audit.jsonl", a.case, wait=False)
+    if a.action == "hold":
+        cases.hold(state, a.case, who)
+        audit.Audit(state / "audit.jsonl").write("case_hold", case=a.case, by=who)
+        print(f"case {a.case} held: its autonomous actions are queued instead, including one waiting out its notice. "
+              f"fletch case resume {a.case} lifts it.")
+        return 0
+    lifted = cases.resume(state, a.case)
+    if lifted:
+        audit.Audit(state / "audit.jsonl").write("case_resume", case=a.case, by=who)
+    print(f"case {a.case} resumed" if lifted else f"case {a.case} was not held")
+    return 0
+
+
 def _verifier():
     if not os.environ.get("FLETCH_VERIFY_MODEL"):  # a second model for the independent verdict
         return None
@@ -565,6 +613,15 @@ def main(argv=None) -> int:
     s.add_argument("--alert", default="", help="every pending action of this alert")
     s.add_argument("--all", action="store_true", help="list: decided ones too")
     s.set_defaults(fn=cmd_queue)
+    s = sub.add_parser("follow", help="the case log, live: what unattended runs are doing, as they do it")
+    s.add_argument("case", nargs="?", default="", help="one case (default: every case)")
+    s.add_argument("--no-wait", action="store_true", help="print what is there and exit")
+    s.set_defaults(fn=cmd_follow)
+    s = sub.add_parser("case", help="unattended cases: list | show ID | hold ID | resume ID")
+    s.add_argument("action", choices=["list", "show", "hold", "resume"])
+    s.add_argument("case", nargs="?", default="")
+    s.add_argument("--last", type=int, default=20, help="list: how many (default 20)")
+    s.set_defaults(fn=cmd_case)
     s = sub.add_parser("show", help="print a run record (state/runs or state/bench/runs) as a readable transcript")
     s.add_argument("record")
     s.set_defaults(fn=cmd_show)

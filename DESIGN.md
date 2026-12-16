@@ -278,6 +278,21 @@ the operator's, written per rule in `unattended.toml`, and nowhere else.
   and plugin pins (Fletch has none of these). The notifier is a tools.toml tool rather than a separate command list,
   so it is held to the same program and argument rules.
 
+## The case log (0.11)
+
+- **One record.** A case is one unattended run of one alert (its id is the alert's). The runner and the watcher put
+  `case` on every audit line they write for it, so the hash-chained audit log is the case log; `fletch follow`
+  renders it live and `fletch case show` after. Nothing is narrated from anywhere else, and the chain is verified
+  before following.
+- **Facts versus words.** ACTION, RESULT, QUEUED, NOTICE, HELD, CHECK and VERDICT come from code: tool exit status,
+  the rule's decision, the review. What the model says beside its calls is logged as `intent` and shown only as
+  INTENT, labelled as its words. The stream cannot say an action happened unless a tool returned.
+- **Announce, then act.** `notice_seconds` on a change or probe tool makes an autonomous call wait, announced in the
+  log and to the notifier, before it runs. A hold (`fletch case hold`) or STOP during the wait queues the call
+  instead, with the reason; a held case queues all its autonomous actions. Unattended only: a person running
+  `fletch run` is already watching.
+- **Not adopted:** a second, model-written narrative. It would be the one part of the log nobody could check.
+
 ## Roadmap
 
 | PR | Contents |
@@ -287,7 +302,8 @@ the operator's, written per rule in `unattended.toml`, and nowhere else.
 | 0.3 | Bench: 16 scenarios with routing expectations, staged and static modes, the metrics above. Skills added for them: ssh-bruteforce, ransomware-llm, aspx-webshell, reverse-shell-relay. `<think>` stripping for Qwen3-style models. |
 | 4 | More skills (credential dumping, implants, tunnels, miners, supply chain, cloud) as decision flows, with a malicious case and benign twin each. Chained-incident scenarios; the free-swap comparison mode. |
 | 5 | Beacon. Per-skill deterministic validators (a check script a skill ships, run on recorded evidence). |
-| 0.10 (this) | Unattended mode: `fletch watch` and `fletch queue`, rule-granted mid-run autonomy bounded per argument, budgets, expiry with retried undo, kill switch, crash-safe claims, a lock for every OS, decoy hits as alerts, a notifier tool, heartbeat and `doctor` checks. |
+| 0.11 (this) | Case log: every unattended audit line carries its case; `fletch follow` (live, chain-checked), `fletch case list/show/hold/resume`; facts from code, model words only as INTENT; `notice_seconds` announce-then-act with hold; notifier runs for notices and holds. |
+| 0.10 | Unattended mode: `fletch watch` and `fletch queue`, rule-granted mid-run autonomy bounded per argument, budgets, expiry with retried undo, kill switch, crash-safe claims, a lock for every OS, decoy hits as alerts, a notifier tool, heartbeat and `doctor` checks. |
 | 0.9 | Decision-path check: the report's `Path:` walked through the skill's tree by code; high confidence requires it; tree lint; `path_rate` in bench. The base for unattended mode, where actions key on high confidence. |
 | 0.8 | Error tolerance: `fletch doctor`; model-server checks before run, bench, improve and report build (reachable, API key, model present with near-match suggestions, real context window for Ollama, vLLM and llama.cpp); near-match suggestions for commands and options; operator folder found from subfolders; `--debug`; Lebel names a free port. |
 | 0.6 | Lebel decoys in the fletch package: one asyncio loop for the hive, a small HTTP/1.1 implementation in place of http.server, batched telemetry, Windows-safe detached control, `deception` skill and five tools, bind address checked against scope. |
@@ -296,5 +312,5 @@ the operator's, written per rule in `unattended.toml`, and nowhere else.
 | next | Per-framework skills from each framework's source-code signals (home folders, config keys, process trees), with bench scenarios built from the project's test captures and benign data. |
 | 0.4 | Improver: reflective, itemized edits to skill notes, gated on training scenarios, held-out test split, rejected-edit buffer, leak checks, revert. |
 | 7 | Plugins and skill packs from GitHub, MCP over stdio. Optional OS sandbox per tool (bubblewrap). |
-| next | Pursuit of high-confidence malicious verdicts (scope, preserve, contain, verify) with a live case log; escalation and a vetted tool catalog for confident suspicious verdicts. |
+| next | Pursuit of high-confidence malicious verdicts (scope, preserve, contain, verify), narrated in the case log; escalation and a vetted tool catalog for confident suspicious verdicts. |
 | later | Model tier per stage (a small model for triage, a larger one for procedures); resume a run from its last handoff; fenced-JSON text tool protocol; `doctor`. |

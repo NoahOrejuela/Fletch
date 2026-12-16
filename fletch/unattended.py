@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from . import cases
 from .audit import Audit
 from .config import Operator
 from .policy import PolicyError, build_quiver
@@ -45,12 +46,14 @@ QUEUED = ("[queued for operator approval, not run] Recommend it under Next steps
           "was done.")
 RULE_KEYS = {"name", "match", "task", "temperament", "quiver", "start", "auto", "max_auto_actions", "dedupe"}
 TOP_KEYS = {"rule", "max_runs_per_hour", "dedupe_minutes", "approval_ttl_minutes", "max_auto_actions_per_hour",
-            "model_failures_before_pause", "pause_minutes", "lebel_alerts", "sink", "expire", "lebel_log"}
+            "model_failures_before_pause", "pause_minutes", "lebel_alerts", "sink", "expire", "lebel_log", "notify"}
+NOTIFY = ("notice", "held", "queued", "result")  # what the sink tool is run for, each with a small JSON file
 BOUND_KEYS = {"min", "max", "contains", "pattern", "in_cidr", "not_in_cidr"}
 FINGERPRINTED = ("tools.toml", "temperament.toml", "scope.toml", "unattended.toml")  # what an approval relies on
 CRASHES_BEFORE_FAILED = 2  # an alert whose run killed the watcher this many times is parked, not retried again
 LEBEL_ALERTS_PER_PASS = 50  # the rest wait for the next pass: a scan storm must not flood the inbox at once
 UNDO_RETRY_SECONDS = 600
+_clock, _sleep = time.monotonic, time.sleep  # the notice wait; tests replace them
 VALUE_CHARS = 120  # an alert field filled into a rule's task, at most
 
 
@@ -83,6 +86,7 @@ class Config:
     lebel_alerts: bool = True  # decoy hits (a canary used, a framework indicator) become alerts with source = "lebel"
     sink: str = ""  # a tools.toml tool with one string argument `result`, run after each alert with its result file
     lebel_log: str = ""  # the decoy telemetry to read, inside the operator folder; default: what lebel_deploy writes
+    notify: list[str] = field(default_factory=lambda: ["notice", "result"])  # events the sink is run for
     expire: dict[str, dict] = field(default_factory=dict)  # tool -> {undo = "tool", after_hours = N}
 
 
@@ -183,8 +187,14 @@ def load_config(op: Operator) -> Config:
         raise UnattendedError(f"unattended.toml: {exc}") from None
     problems = [f"unattended.toml: unknown setting(s) {sorted(set(raw) - TOP_KEYS)}"] if set(raw) - TOP_KEYS else []
     top = {k: raw[k] for k in TOP_KEYS - {"rule", "expire"} if k in raw}
+    notify = top.get("notify", ["notice", "result"])
+    if not isinstance(notify, list) or any(n not in NOTIFY for n in notify):
+        problems.append(f"unattended.toml: notify lists events from {list(NOTIFY)}")
+        top.pop("notify", None)
     for k, v in top.items():
         default = Config.__dataclass_fields__[k].default
+        if k == "notify":
+            continue
         if isinstance(default, bool) and not isinstance(v, bool):
             problems.append(f"unattended.toml: {k} must be true or false")
         elif isinstance(default, (int, float)) and not isinstance(default, bool) and \
@@ -486,7 +496,8 @@ def queue_decide(op: Operator, state: Path, qid: str, approve: bool, *, who: str
         def close(status: str, note: str) -> str:
             rec.update(status=status, decided=iso(now()), decided_by=who, note=note[:2000])
             write_json(path, rec)
-            st.log(f"queue_{status}", id=qid, tool=rec["tool"], args=rec["args"], by=who, note=note[:300])
+            st.log(f"queue_{status}", case=rec.get("alert", ""), id=qid, tool=rec["tool"], args=rec["args"], by=who,
+                   note=note[:300])
             return note
 
         if not approve:
@@ -502,7 +513,7 @@ def queue_decide(op: Operator, state: Path, qid: str, approve: bool, *, who: str
         if t is None:
             return close("refused", f"temperament '{rec.get('temperament')}' no longer exists; nothing was run")
         reg = Registry(op.tools, op.root, t, scope=op.scope, decide=lambda tool, args: True)
-        reg.on_call = lambda call: st.log("tool", **call, approval_by=who, queue_id=qid)
+        reg.on_call = lambda call: st.log("tool", **call, approval_by=who, queue_id=qid, case=rec.get("alert", ""))
         try:
             status, text, _ = reg.call(rec["tool"], rec["args"], frozenset({rec["tool"]}))
         except (ToolError, ScopeViolation) as exc:
@@ -519,11 +530,29 @@ class Autonomy:
     queued: list[str] = field(default_factory=list)
 
 
+def _notice(st: State, cfg: Config, op: Operator, rule: Rule, case: str, tool: Tool, args: dict) -> str:
+    """Announce an autonomous call and wait out its notice. Returns '' to go ahead, or why it was held."""
+    st.log("notice", case=case, tool=tool.name, args=args, seconds=tool.notice)
+    notify(op, st, cfg, rule, "notice", {"case": case, "tool": tool.name, "args": args, "seconds": tool.notice,
+                                          "hold": f"fletch case hold {case}"})
+    end = _clock() + tool.notice
+    while True:
+        if st.stop.exists():
+            return "the kill switch (state/STOP) was set during its notice"
+        if cases.held(st.root, case):
+            return "the case was held during its notice"
+        if _clock() >= end:
+            return ""
+        _sleep(min(0.5, max(0.0, end - _clock())))
+
+
 def decider(st: State, led: dict, cfg: Config, rule: Rule, alert_id: str, op: Operator, act: Autonomy
             ) -> Callable[[Tool, dict], bool | str]:
     """registry.decide for one run: True for a call on the rule's auto list, inside its bounds and the budgets, with
-    no STOP; otherwise the call is queued (once) and the model is told so."""
+    no STOP and no hold, once any notice has passed unheld; otherwise the call is queued (once) and the model is told
+    so."""
     fp = fingerprint(op.root)
+    case = alert_id
 
     def decide(tool: Tool, args: dict) -> bool | str:
         t = now()
@@ -531,13 +560,19 @@ def decider(st: State, led: dict, cfg: Config, rule: Rule, alert_id: str, op: Op
         bounds = rule.auto.get(tool.name)
         outside = [f"{k}={args.get(k)!r}" for k, want in (bounds or {}).items() if not fits(args.get(k), want)]
         why = ("the kill switch (state/STOP) is set" if st.stop.exists() else
+               f"this case is on hold (fletch case resume {case})" if cases.held(st.root, case) else
                "not on this rule's auto list" if bounds is None else
                f"outside this rule's auto bounds ({', '.join(outside)})" if outside else
                f"this run's budget of {rule.max_auto_actions} autonomous action(s) is used"
                if len(act.done) >= rule.max_auto_actions else
                f"the hourly budget of {cfg.max_auto_actions_per_hour} autonomous action(s) is used"
                if len(hourly) >= cfg.max_auto_actions_per_hour else "")
+        if not why and tool.notice > 0 and (why := _notice(st, cfg, op, rule, case, tool, args)):
+            st.log("held", case=case, tool=tool.name, args=args, why=why)
+            notify(op, st, cfg, rule, "held", {"case": case, "tool": tool.name, "args": args, "why": why})
         if not why:
+            t = now()
+            hourly = _recent(led["auto"], 3600, t)
             act.done.append({"tool": tool.name, "args": args, "t": iso(t)})
             led["auto"] = hourly + [t]
             if (exp := cfg.expire.get(tool.name)):
@@ -546,7 +581,7 @@ def decider(st: State, led: dict, cfg: Config, rule: Rule, alert_id: str, op: Op
                                     "args": {k: v for k, v in args.items() if k in undo.args}, "after": tool.name,
                                     "alert": alert_id, "temperament": rule.temperament, "attempts": 0})
             st.save(led)  # now, not after the run: a watcher killed mid-run must still count it and undo it
-            st.log("unattended_auto", tool=tool.name, args=args, rule=rule.name, alert=alert_id)
+            st.log("unattended_auto", case=case, tool=tool.name, args=args, rule=rule.name, alert=alert_id)
             return True
         for q in queue_list(st):  # the same action already waiting: point at it, never ask twice
             if q.get("status") == "pending" and q.get("tool") == tool.name and q.get("args") == args \
@@ -556,7 +591,9 @@ def decider(st: State, led: dict, cfg: Config, rule: Rule, alert_id: str, op: Op
                             "risk": tool.risk, "why_queued": why, "rule": rule.name, "alert": alert_id,
                             "temperament": rule.temperament, "fingerprint": fp})
         act.queued.append(qid)
-        st.log("unattended_queued", id=qid, tool=tool.name, args=args, why=why, rule=rule.name, alert=alert_id)
+        st.log("unattended_queued", case=case, id=qid, tool=tool.name, args=args, why=why, rule=rule.name,
+               alert=alert_id)
+        notify(op, st, cfg, rule, "queued", {"case": case, "id": qid, "tool": tool.name, "args": args, "why": why})
         return f"{QUEUED} (queue id {qid}; {why})"
 
     return decide
@@ -591,13 +628,13 @@ def _undo_due(st: State, led: dict, op: Operator, out: Pass) -> None:
             if level is None or item["tool"] not in op.tools:
                 raise ToolError(f"temperament '{item.get('temperament')}' or tool '{item['tool']}' no longer exists")
             reg = Registry(op.tools, op.root, level, scope=op.scope, decide=lambda tool, args: True)
-            reg.on_call = lambda call: st.log("tool", **call, approval_by="expiry", alert=item.get("alert"))
+            reg.on_call = lambda call: st.log("tool", **call, approval_by="expiry", case=item.get("alert", ""))
             status, text, _ = reg.call(item["tool"], item.get("args", {}), frozenset({item["tool"]}))
             ok = status == "ok"
         except (ToolError, ScopeViolation, OSError) as exc:
             ok, text = False, str(exc)
-        st.log("unattended_expired", tool=item["tool"], after=item["after"], ok=ok, attempts=item.get("attempts", 0) + 1,
-               result=text[:300])
+        st.log("unattended_expired", case=item.get("alert", ""), tool=item["tool"], after=item["after"], ok=ok,
+               attempts=item.get("attempts", 0) + 1, result=text[:300])
         out.undone.append(f"{item['tool']} (expiring {item['after']}): " + ("ok" if ok else "FAILED: " + text[:120]))
         if not ok:
             keep.append({**item, "due": t + UNDO_RETRY_SECONDS, "attempts": item.get("attempts", 0) + 1})
@@ -779,6 +816,8 @@ def _handle(op: Operator, st: State, led: dict, cfg: Config, alert_path: Path, o
     alert_id = claimed.stem
     act = Autonomy()
     level = op.levels[rule.temperament]
+    cases.start(st.root, alert_id, alert=claimed.name, rule=rule.name, temperament=rule.temperament)
+    st.log("case_open", case=alert_id, alert=claimed.name, rule=rule.name, temperament=rule.temperament)
     try:
         reg = Registry(op.tools, op.root, level, scope=op.scope, decide=decider(st, led, cfg, rule, alert_id, op, act))
         quiver = build_quiver(op.skills, level, op.levels, reg.base(), reg.risks(), rule.quiver or None,
@@ -786,16 +825,20 @@ def _handle(op: Operator, st: State, led: dict, cfg: Config, alert_path: Path, o
         runner = Runner(model=make_model(), registry=reg, skills=op.skills, quiver=quiver, core=op.core,
                         audit=st.audit, reason=f"unattended: alert {alert_id} (rule {rule.name})",
                         verifier=make_verifier() if make_verifier else None, context_chars=context_chars)
+        runner.case = alert_id
         run = runner.run(build_task(rule, alert))
         record = save(run, st.root, op.skills)
     except (PolicyError, ValueError) as exc:  # a configuration mistake: the alert waits in failed/ with the reason
         _park(st, claimed, f"{type(exc).__name__}: {exc}", out)
-        st.log("unattended_failed", alert=alert_id, rule=rule.name, error=str(exc)[:300])
+        st.log("unattended_failed", case=alert_id, alert=alert_id, rule=rule.name, error=str(exc)[:300])
+        cases.finish(st.root, alert_id, status="failed", error=str(exc)[:300])
         st.save(led)  # autonomous actions it already took still count against the budgets and expiries
         return
     except Exception as exc:  # noqa: BLE001 - one bad alert must not stop the watcher or loop forever
         _park(st, claimed, f"{type(exc).__name__}: {exc}", out)
-        st.log("unattended_failed", alert=alert_id, rule=rule.name, error=f"{type(exc).__name__}: {exc}"[:300])
+        st.log("unattended_failed", case=alert_id, alert=alert_id, rule=rule.name,
+               error=f"{type(exc).__name__}: {exc}"[:300])
+        cases.finish(st.root, alert_id, status="failed", error=f"{type(exc).__name__}: {exc}"[:300])
         st.save(led)
         return
     led["seen"] = {k: v for k, v in led["seen"].items() if t - v < cfg.dedupe_minutes * 60}
@@ -808,7 +851,7 @@ def _handle(op: Operator, st: State, led: dict, cfg: Config, alert_path: Path, o
         out.notes.append(f"the model server failed {led['failures']} times in a row: paused {cfg.pause_minutes:g} min")
         st.log("unattended_paused", failures=led["failures"], minutes=cfg.pause_minutes)
         led["failures"] = 0
-    result = {"alert": alert_id, "rule": rule.name, "temperament": rule.temperament, "record": str(record),
+    result = {"event": "result", "case": alert_id, "alert": alert_id, "rule": rule.name, "temperament": rule.temperament, "record": str(record),
               "finished": iso(now()), "verdict": run.verdict, "confidence": run.confidence,
               "needs_review": run.needs_review, "path": run.review.walk.as_dict(),
               "second_opinion": {"verdict": run.second_verdict, "agreement": run.agreement},
@@ -817,11 +860,13 @@ def _handle(op: Operator, st: State, led: dict, cfg: Config, alert_path: Path, o
     result_path = st.done / f"{alert_id}.result.json"
     write_json(result_path, result)
     claimed.replace(st.done / claimed.name)
-    st.log("unattended_run", alert=alert_id, rule=rule.name, verdict=run.verdict, confidence=run.confidence,
-           auto=len(act.done), queued=len(act.queued), error=bool(run.error))
+    cases.finish(st.root, alert_id, status="done", verdict=run.verdict, confidence=run.confidence,
+                 needs_review=run.needs_review, auto=len(act.done), queued=len(act.queued), result=str(result_path))
+    st.log("unattended_run", case=alert_id, alert=alert_id, rule=rule.name, verdict=run.verdict,
+           confidence=run.confidence, auto=len(act.done), queued=len(act.queued), error=bool(run.error))
     out.ran.append(claimed.name)
     st.save(led)
-    if cfg.sink:
+    if cfg.sink and "result" in cfg.notify:
         _sink(op, st, cfg, rule, result_path)
 
 
@@ -835,6 +880,17 @@ def _sink(op: Operator, st: State, cfg: Config, rule: Rule, result_path: Path) -
     except (ToolError, ScopeViolation) as exc:
         status, text = "failed", str(exc)
     st.log("unattended_sink", tool=cfg.sink, ok=status == "ok", result=text[:300])
+
+
+def notify(op: Operator, st: State, cfg: Config, rule: Rule, event: str, body: dict) -> None:
+    """Run the sink for an event the operator asked to hear about, with a small JSON file that says what happened."""
+    if not cfg.sink or event not in cfg.notify or event == "result":
+        return
+    folder = st.root / "cases" / "notices"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{body.get('case', 'x')}-{event}-{int(now() * 1000)}-{uuid.uuid4().hex[:4]}.json"
+    write_json(path, {"event": event, "at": iso(now()), **body})
+    _sink(op, st, cfg, rule, path)
 
 
 def heartbeat(state: Path) -> dict | None:
