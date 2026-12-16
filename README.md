@@ -17,7 +17,7 @@ A skill-based harness for **defensive security work on self-hosted models** (GLM
 behind an OpenAI-compatible server), built around a quiver of skills: each skill is one folder holding one
 procedure, and a small core decides which skills a run may draw and enforces every boundary in code.
 
-Standard-library Python 3.11+, no dependencies. Status: **0.8.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
+Standard-library Python 3.11+, no dependencies. Status: **0.9.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
 code, a bench, an improver, an incident report builder with framework fingerprinting, and Lebel decoys with forensic
 telemetry. Beacon, plugins and unattended mode come in later releases (see [DESIGN.md](DESIGN.md)).
 
@@ -277,11 +277,14 @@ with the previous version kept for `--revert`. History is in `state/improve/hist
    evidence ledger.
 5. **Final report, checked by code.** Any stage ends the run by replying without a tool call. Every Evidence bullet
    must name a record (`[E2]`) and quote text inside it; a malicious verdict needs two independent lines (per
-   skill); indicators must come from tool output; the skill's sections must be there. The model gets one turn to
-   fix what is listed.
-6. **Confidence.** High when the report is verified and a second model, given only the raw evidence, agrees;
-   medium when verified alone; low otherwise. Low confidence, any disagreement and any scope violation are flagged
-   for human review.
+   skill); indicators must come from tool output; the skill's sections must be there. Where the skill is a decision
+   tree, the report ends with its path (`Path: Q1 yes [E2] -> Q2 no -> S1`): code walks it through the tree, checks
+   that every positive answer names a quoted record, and that the verdict is the end node's. The model gets one turn
+   to fix what is listed.
+6. **Confidence.** High when the report is verified, its path walks the skill's tree to the verdict with no missing
+   source on the way, and a second model, given only the raw evidence, agrees; medium when verified alone; low
+   otherwise. Low confidence, a path that does not reach the verdict, any disagreement and any scope violation are
+   flagged for human review.
 
 Every tool output is recorded as `E1, E2...` with a hash. Tool arguments that name your assets are checked against
 `scope.toml` before anything runs; a violation stops the run. Secrets a tool prints are replaced with `$SECRET_n`.

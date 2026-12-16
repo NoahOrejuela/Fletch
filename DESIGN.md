@@ -133,11 +133,21 @@ doi:10.20944/preprints202612.0388.v1, Dec 2026; not peer reviewed), adapted for 
   evidence lines (distinct lines of tool output); indicators must come from tool output; the skill's sections must be
   there. The model gets one turn, with the exact gaps listed and its tools still available, to fix them. A report
   that still has gaps is kept but marked unverified.
+- **Decision path (0.9).** A skill whose body is a decision tree (question nodes `Q1`, step nodes such as `D1`, end
+  nodes `M`/`S`/`B`/`U` that carry their verdict) asks for a `Path:` line naming every node passed and each answer.
+  Code walks it: it must start at the first question, follow a real branch at every step and stop on an end node;
+  every answer other than `no` or `missing` must name a record that a verified Evidence bullet quotes; and the
+  Verdict must be the end node's. Its problems join the same repair turn. A path still wrong after it does not make
+  the report unverified (its claims may all be grounded), but the verdict is then the model's, not the skill's:
+  confidence is capped at medium and the finding goes to a person. Lint refuses trees that cannot be walked (a
+  question without yes and no, a step with no branch, a node nothing reaches).
 - **Second opinion.** With `FLETCH_VERIFY_MODEL` set, a second model (the other of your GLM / DeepSeek pair)
   sees only the task and the raw evidence records, never the first report, and gives its own verdict. Agreement,
   partial agreement (malicious vs suspicious) or disagreement. It costs one extra call per run, at the end.
-- **Confidence**, computed, never estimated by a model: **high** = verified and the second model agrees;
-  **medium** = verified, with no second opinion or partial agreement; **low** = unverified, or the models disagree.
+- **Confidence**, computed, never estimated by a model: **high** = verified, the second model agrees, and where
+  the skill has a tree, the path reaches the verdict with no `missing` answer on the way; **medium** = verified, with
+  no second opinion, partial agreement, or a path that rests on a missing source or misses the verdict; **low** =
+  unverified, or the models disagree. Unattended actions will key on high, so high means every one of these held.
   Findings below the temperament's `review_below` (default `medium`), any disagreement, any scope violation, and any
   model-server failure are flagged for human review (CLI exit code 4). A disagreement never lowers the verdict
   toward benign; it goes to a person.
@@ -247,7 +257,8 @@ scenarios per skill, more trials and repeated runs are what make them trustworth
 | 0.3 | Bench: 16 scenarios with routing expectations, staged and static modes, the metrics above. Skills added for them: ssh-bruteforce, ransomware-llm, aspx-webshell, reverse-shell-relay. `<think>` stripping for Qwen3-style models. |
 | 4 | More skills (credential dumping, implants, tunnels, miners, supply chain, cloud) as decision flows, with a malicious case and benign twin each. Chained-incident scenarios; the free-swap comparison mode. |
 | 5 | Beacon. Per-skill deterministic validators (a check script a skill ships, run on recorded evidence). |
-| 0.8 (this) | Error tolerance: `fletch doctor`; model-server checks before run, bench, improve and report build (reachable, API key, model present with near-match suggestions, real context window for Ollama, vLLM and llama.cpp); near-match suggestions for commands and options; operator folder found from subfolders; `--debug`; Lebel names a free port. |
+| 0.9 (this) | Decision-path check: the report's `Path:` walked through the skill's tree by code; high confidence requires it; tree lint; `path_rate` in bench. The base for unattended mode, where actions key on high confidence. |
+| 0.8 | Error tolerance: `fletch doctor`; model-server checks before run, bench, improve and report build (reachable, API key, model present with near-match suggestions, real context window for Ollama, vLLM and llama.cpp); near-match suggestions for commands and options; operator folder found from subfolders; `--debug`; Lebel names a free port. |
 | 0.6 | Lebel decoys in the fletch package: one asyncio loop for the hive, a small HTTP/1.1 implementation in place of http.server, batched telemetry, Windows-safe detached control, `deception` skill and five tools, bind address checked against scope. |
 | 0.7 | Lebel forensics: hash-chained telemetry with `verify`, connection sessions and request rhythm, HTTP header-order fingerprints with `ua_mismatch`, JA4 + SNI from any ClientHello (TLS decoys handshake over memory buffers), payload indicators, `{trace}` canaries with `leaked_from` and cross-decoy reuse, live framework tagging, TCP traits on Linux, opt-in raw capture. |
 | 0.5 | Incident report builder: case file, facts by code, cited drafts with checks, interactive guidance, per-framework fingerprinting from the pinned agentic-attack-detections indicator set, `check_indicator` tool. |

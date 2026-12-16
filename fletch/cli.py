@@ -173,6 +173,8 @@ def cmd_run(a) -> int:
         return 3
     for gap in run.review.gaps:
         print(f"[unverified: {gap}]", file=sys.stderr)
+    for problem in run.review.walk.problems:
+        print(f"[path: {problem}]", file=sys.stderr)
     from .bench import context_warning
     if context_warning(run.largest_prompt):
         print(f"[warning: {context_warning(run.largest_prompt)}]", file=sys.stderr)

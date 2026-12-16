@@ -4,7 +4,10 @@
   it; a malicious verdict needs `min_evidence` independent lines; indicators must come from tool output; the
   skill's sections must be there. The runner gives the model one turn to fix the gaps it lists.
 - second_opinion(): a different model sees only the task and the raw evidence records, never the first report.
-- confidence(): high, medium or low from those two results, and whether a human must review the finding."""
+- check_path(): the report's Path line walked against the skill's decision tree: every step a real branch, every
+  positive answer backed by a quoted record, the verdict the end node's own. A verdict the tree cannot reach is not
+  the skill's verdict, however well the rest is argued.
+- confidence(): high, medium or low from those results, and whether a human must review the finding."""
 
 from __future__ import annotations
 
@@ -13,7 +16,7 @@ from dataclasses import dataclass, field
 
 from .evidence import IOC, REF, Store
 from .policy import CONFIDENCE
-from .skills import Skill
+from .skills import END_VERDICT, Skill, flow, flow_start
 
 VERDICTS = ("malicious", "suspicious", "benign", "unknown")
 CORE_SECTIONS = ("Summary", "Evidence", "Verdict", "Next steps")
@@ -62,6 +65,91 @@ def evidence_lines(report: str, sections) -> list[str]:
     return out
 
 
+PATH_LINE = re.compile(r"^\s*(?:[-*>]\s*)?(?:#+\s*)?[*_]*path[*_]*\s*:[*_]*\s*(.+?)\s*$", re.I | re.M)
+ARROW = re.compile(r"\s*(?:->|→|⟶|=>)\s*")
+STEP = re.compile(r"^[\s*`_]*([A-Z]\d+)\b(.*)$")
+NO_EVIDENCE_ANSWERS = ("no", "missing")  # every other answer asserts something a record must show
+
+
+@dataclass
+class Walk:
+    """The report's Path line, checked. checked is False for a skill with no decision tree."""
+    checked: bool = False
+    text: str = ""
+    steps: list[tuple[str, str, list[str]]] = field(default_factory=list)  # (node, answer, record ids)
+    end: str = ""
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return self.checked and bool(self.end) and not self.problems
+
+    @property
+    def missing(self) -> bool:  # a source was absent somewhere on the way: the end node rests on a gap
+        return any(a == "missing" for _, a, _ in self.steps)
+
+    def as_dict(self) -> dict:
+        return {"checked": self.checked, "ok": self.ok, "path": self.text, "end": self.end,
+                "missing": self.missing, "problems": self.problems}
+
+
+def check_path(report: str, skill: Skill, verdict: str, quoted: set[str]) -> Walk:
+    """Walk the report's last Path line through the skill's tree. `quoted` holds the record ids that verified Evidence
+    bullets quote: a positive answer must name one of them."""
+    tree = flow(skill.body)
+    if not tree:
+        return Walk()
+    w = Walk(checked=True)
+    example = "e.g. `Path: Q1 yes [E2] -> Q2 no -> S1`"
+    lines = PATH_LINE.findall(report)
+    if not lines:
+        w.problems.append(f"there is no Path line: name every node you passed and the end node, {example}")
+        return w
+    w.text = lines[-1].strip(" `*_")
+    for seg in (s for s in ARROW.split(w.text) if s.strip(" `*_")):
+        m = STEP.match(seg)
+        if not m:
+            w.problems.append(f"'{seg.strip()[:40]}' in the Path line is not a node of {skill.name}")
+            return w
+        rest = m.group(2)
+        refs = [f"E{i}" for i in REF.findall(rest)]
+        answer = " ".join(re.sub(r"\[?\bE\d{1,4}\b\]?", " ", rest).strip(" `*_.,:;()[]").lower().split())
+        w.steps.append((m.group(1), answer, refs))
+    start = flow_start(tree)
+    if not w.steps or w.steps[0][0] != start:
+        w.problems.append(f"the Path must start at {start}, {example}")
+        return w
+    for i, (node, answer, refs) in enumerate(w.steps):
+        if node not in tree:
+            w.problems.append(f"{node} is not a node of {skill.name}")
+            return w
+        edges = tree[node]
+        if not edges:  # an end node: the walk stops here
+            if i != len(w.steps) - 1:
+                w.problems.append(f"{node} is an end node, but the Path goes on after it")
+                return w
+            w.end = node
+            break
+        if i == len(w.steps) - 1:
+            w.problems.append(f"the Path stops at {node}: follow it to an end node")
+            return w
+        taken = edges.get(answer) or next((t for a, t in edges.items() if answer.startswith(a)), "")
+        if not taken:
+            w.problems.append(f"at {node} the answer must be one of: {', '.join(edges)} (the Path says '{answer}')")
+            return w
+        nxt = w.steps[i + 1][0]
+        if nxt != taken:
+            w.problems.append(f"at {node}, '{answer}' leads to {taken}, not {nxt}")
+            return w
+        if answer.split(" ")[0] not in NO_EVIDENCE_ANSWERS and not set(refs) & quoted:
+            w.problems.append(f"after {node} {answer}, name the record that shows it, e.g. [E2], and quote that "
+                              "record in your Evidence")
+    if w.end and verdict and END_VERDICT[w.end[0]] != verdict:
+        w.problems.append(f"the Path ends at {w.end}, which is {END_VERDICT[w.end[0]]}, but the Verdict says "
+                          f"{verdict}: follow the tree, or correct the Path if a step was wrong")
+    return w
+
+
 @dataclass
 class Review:
     verdict: str = ""
@@ -70,10 +158,16 @@ class Review:
     corroboration: int = 0  # distinct evidence lines behind the verdict
     missing_sections: list[str] = field(default_factory=list)
     ungrounded: list[str] = field(default_factory=list)
+    walk: Walk = field(default_factory=Walk)
 
     @property
     def verified(self) -> bool:
+        """Every claim in the report rests on tool output. The decision path is judged apart (walk)."""
         return not self.gaps
+
+    @property
+    def all_gaps(self) -> list[str]:
+        return self.gaps + [f"Path: {p}" for p in self.walk.problems]
 
 
 def review(report: str, skill: Skill, store: Store, task: str) -> Review:
@@ -112,11 +206,12 @@ def review(report: str, skill: Skill, store: Store, task: str) -> Review:
     r.ungrounded = sorted({i for i in IOC.findall(report) if i.lower() not in known})
     if r.ungrounded:
         r.gaps.append("these indicators appear in no tool output: " + ", ".join(r.ungrounded))
+    r.walk = check_path(report, skill, r.verdict, {c["id"] for c in r.cited})
     return r
 
 
 def gaps_note(r: Review) -> str:
-    return ("[harness] Your report cannot be accepted yet:\n" + "\n".join(f"- {g}" for g in r.gaps) +
+    return ("[harness] Your report cannot be accepted yet:\n" + "\n".join(f"- {g}" for g in r.all_gaps) +
             '\nFix these, using tools if you need more evidence, then write the whole report again. Evidence bullets '
             'look like: - [E2] "exact text from that output" - why it matters.')
 
@@ -168,12 +263,17 @@ def agreement(first: str, second: str) -> str:
 
 def confidence(r: Review, agreed: str, review_below: str) -> tuple[str, bool]:
     """(confidence, needs_review). agreed is '' when no second opinion was taken.
-    high: verified and a second model agrees. medium: verified, no second opinion or partial agreement.
-    low: anything unverified, or the models disagree. Never lowered toward benign: a disagreement goes to a human."""
-    if r.verified and agreed == "agree":
+    high: verified, a second model agrees, and where the skill has a decision tree, the Path walks it to the stated
+    verdict without a missing source on the way. medium: verified, but no second opinion, partial agreement, or a
+    path that rests on a missing source. low: anything unverified, or the models disagree.
+    A Path that does not walk the tree to the verdict caps the finding at medium and sends it to a human: the verdict
+    is then the model's, not the skill's. Never lowered toward benign: a disagreement goes to a human."""
+    path_fine = not r.walk.checked or r.walk.ok
+    if r.verified and agreed == "agree" and path_fine and not r.walk.missing:
         level = "high"
-    elif r.verified and agreed in ("", "partial"):
+    elif r.verified and agreed in ("", "partial", "agree"):
         level = "medium"
     else:
         level = "low"
-    return level, CONFIDENCE.index(level) < CONFIDENCE.index(review_below) or agreed == "disagree"
+    return level, (CONFIDENCE.index(level) < CONFIDENCE.index(review_below) or agreed == "disagree"
+                   or not path_fine)

@@ -59,7 +59,7 @@ class Parse(unittest.TestCase):
 
     def test_flow_branches(self):
         body = "Q1  q?\n    yes -> M1    no -> B2\nM1  malicious\nB1  benign"
-        self.assertEqual(flow_problems(body), ["branch to missing node B2"])
+        self.assertEqual(flow_problems(body), ["branch to missing node B2", "node B1 is never reached from any question"])
         self.assertEqual(flow_problems("no flow here -> Q9"), [])
 
 
