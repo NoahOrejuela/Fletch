@@ -30,7 +30,8 @@ STALL_FAILURES = 3  # failed calls in a row that count as the stage stalling
 WRAP_UP = 0.15  # share of steps or time left at which the run stops drawing skills and heads for its report
 MAX_EVIDENCE = 12
 MIN_QUOTE, MAX_QUOTE = 8, 300
-FINAL_GRACE = 120.0  # seconds the final report may take once limits are reached
+FINAL_GRACE = 120.0  # seconds the final report may take once limits are reached, at least
+GRACE_FACTOR = 2.0  # ... or this many times the slowest reply of the run, so a slow CPU server still gets its report out
 OMITTED = "[earlier output omitted to save context; its id still counts as evidence, or call the tool again]"
 
 HANDOFF = {"type": "function", "function": {
@@ -57,7 +58,7 @@ class Stage:
     steps: int = 0
     stalled: bool = False
     repaired: bool = False  # the report review already gave this stage its one turn to fix gaps
-    end: str = ""  # report | handoff | limit | scope | error
+    end: str = ""  # report | handoff | limit | stall | scope | error
 
 
 @dataclass
@@ -122,6 +123,8 @@ class Runner:
                  audit: Audit | None = None, reason: str = "", context_chars: int = 48_000, verifier=None):
         self.model, self.registry, self.skills, self.quiver = model, registry, skills, quiver
         self.core, self.audit, self.reason, self.budget = core.strip(), audit, reason, context_chars
+        self.slowest = 0.0  # seconds, the slowest model reply so far: sizes the final report's grace
+        self.last_dropped: list[dict] = []  # the last accepted handoff's quotes that did not check out
         self.verifier = verifier  # a second model for the independent verdict, or None
         self.temperament = registry.temperament
         self.steps_left = 0
@@ -137,6 +140,25 @@ class Runner:
     def drawable(self, run: Run) -> list[Skill]:
         used = set(run.skills_used())
         return [s for s in self.quiver.skills.values() if s.name not in used and s.kind != "router"]
+
+    def skipped_skills(self, run: Run, skill: Skill) -> list[str]:
+        """The router is reporting by itself although the evidence carries another skill's trigger: name each such
+        skill once, with the line, so the model hands off or says why it does not apply. Its policy (a failed brute
+        force is suspicious, say) is otherwise never applied."""
+        if skill.kind != "router" or run.wrap_up or not self.can_hand_off(run):
+            return []
+        found = []
+        for s in self.drawable(run):
+            if not s.triggers:
+                continue
+            lines = [(r.id, line.strip()) for r in run.evidence.records.values() if r.intact()
+                     for line in r.text.splitlines()[1:] if s.matches(line)]
+            if lines:  # the line with the most of this skill's triggers stands for it
+                best = max(lines, key=lambda x: sum(tr.lower() in x[1].lower() for tr in s.triggers))
+                found.append((len(lines), s, best))
+        found.sort(key=lambda f: -f[0])  # the skills whose triggers recur most come first
+        return [f"{rid} carries a trigger of {s.name} ({s.matches(line)}): \"{line[:200]}\". Hand off to {s.name} "
+                "citing that line, or say in the report why it does not apply" for _, s, (rid, line) in found[:3]]
 
     def can_hand_off(self, run: Run) -> bool:
         return len(run.stages) < self.temperament.max_stages and bool(self.drawable(run))
@@ -189,7 +211,7 @@ class Runner:
         evidence = args.get("evidence") or []
         if not isinstance(evidence, list) or len(evidence) > MAX_EVIDENCE:
             return None, f"evidence must be a list of at most {MAX_EVIDENCE} items", []
-        kept = []
+        kept, dropped = [], []
         for i, e in enumerate(evidence, 1):
             if not isinstance(e, dict):
                 return None, f"evidence {i}: give an object with id and quote", []
@@ -201,14 +223,28 @@ class Runner:
                 return None, f"evidence {i}: '{rid}' is not a record id. Use the id shown with the output, e.g. E1", []
             if not run.evidence.holds(rec.id, quote):
                 where = run.evidence.anywhere(quote)
-                return None, (f"evidence {i}: the quote is not in {rec.id}" +
-                              (f"; it is in {where}" if where else ". Copy it exactly") + "."), []
+                if where:  # right words, wrong id: keep it under the record that holds it
+                    kept.append({"id": where, "quote": quote.strip(), "note": note[:200]})
+                    continue
+                dropped.append({"item": i, "id": rec.id, "quote": quote.strip()[:MAX_QUOTE]})
+                continue
             kept.append({"id": rec.id, "quote": quote.strip(), "note": note[:200]})
+        if dropped and not kept:  # nothing carried checks out: refuse, and show the nearest real line
+            d = dropped[0]
+            near_id, near = run.evidence.closest(d["quote"], d["id"])
+            if not near:
+                near_id, near = run.evidence.closest(d["quote"])
+            hint = (f" The closest line, in {near_id}, is: {near}  Copy a part of it exactly, or drop this item."
+                    if near else " Copy it exactly from the output, or drop this item.")
+            return None, f"evidence {d['item']}: the quote is not in {d['id']}.{hint}", []
+        self.last_dropped = dropped  # quotes that did not check out: never in the ledger, said in the next stage
         cite = str(args.get("cite") or "")
         if stage.stalled and name == skill.fallback:
             return nxt, "", kept  # the operator named this fallback; no trigger citation needed
         if not run.evidence.anywhere(cite):
-            return None, "cite: this line does not appear in any tool output. Copy the evidence line exactly.", []
+            near_id, near = run.evidence.closest(cite)
+            return None, ("cite: this line does not appear in any tool output." +
+                          (f" The closest line, in {near_id}, is: {near}" if near else " Copy the evidence line exactly.")), []
         if not nxt.matches(cite):
             return None, (f"cite: the line contains none of {name}'s triggers ({', '.join(nxt.triggers)}). "
                           "Cite a line that does, or choose another skill."), []
@@ -218,11 +254,13 @@ class Runner:
     def ask(self, run: Run, messages: list[dict], tools, until: float) -> Reply | None:
         fit(messages, self.budget)
         self.model.until = until
+        started = time.monotonic()
         try:
             reply = self.model.chat(messages, tools)
         except ModelError as exc:
             run.error = str(exc)
             return None
+        self.slowest = max(self.slowest, time.monotonic() - started)
         run.tokens_out += reply.tokens_out
         run.largest_prompt = max(run.largest_prompt, reply.tokens_in)
         return reply
@@ -240,7 +278,7 @@ class Runner:
 
     def finish_without_tools(self, run: Run, messages: list[dict], note: str) -> None:
         messages.append({"role": "user", "content": note})
-        reply = self.ask(run, messages, None, time.monotonic() + FINAL_GRACE)
+        reply = self.ask(run, messages, None, time.monotonic() + max(FINAL_GRACE, GRACE_FACTOR * self.slowest))
         if reply is not None:
             run.final = reply.text.strip()
 
@@ -269,10 +307,13 @@ class Runner:
                                                                 "off, or write your final report."})
                     continue
                 rev = review(reply.text, skill, run.evidence, run.task)
-                if rev.gaps and not stage.repaired and self.steps_left > 0 and time.monotonic() < deadline:
+                skipped = self.skipped_skills(run, skill)
+                if (rev.gaps or skipped) and not stage.repaired and self.steps_left > 0 and time.monotonic() < deadline:
                     stage.repaired = True  # verify-on-stop: one turn to fix exactly what is listed
-                    stage.events.append({"kind": "gaps", "gaps": rev.gaps, "report": reply.text.strip()[:4000]})
-                    self.log("report_gaps", skill=skill.name, gaps=rev.gaps)
+                    gaps = rev.gaps + skipped
+                    stage.events.append({"kind": "gaps", "gaps": gaps, "report": reply.text.strip()[:4000]})
+                    self.log("report_gaps", skill=skill.name, gaps=gaps)
+                    rev.gaps = gaps
                     messages.append({"role": "user", "content": gaps_note(rev)})
                     continue
                 stage.end = "report"
@@ -290,14 +331,19 @@ class Runner:
                     if nxt:
                         run.ledger += kept
                         run.summaries.append(str((c.args or {}).get("summary", ""))[:500])
-                        stage.events.append({"kind": "handoff", "to": nxt.name, "cite": (c.args or {}).get("cite", "")})
+                        stage.events.append({"kind": "handoff", "to": nxt.name, "cite": (c.args or {}).get("cite", ""),
+                                             "dropped": self.last_dropped})
                         self.log("handoff", source=skill.name, to=nxt.name, cite=(c.args or {}).get("cite", ""),
-                                 evidence=[e["id"] for e in kept], fallback=stage.stalled and nxt.name == skill.fallback)
+                                 evidence=[e["id"] for e in kept], fallback=stage.stalled and nxt.name == skill.fallback,
+                                 dropped=len(self.last_dropped))
+                        if self.last_dropped:
+                            run.summaries[-1] += (f" [harness: {len(self.last_dropped)} quote(s) that were not in the "
+                                                  "output were left out of the ledger]")
                         stage.end = "handoff"
                         return "handoff", nxt
                     run.refused_handoffs += 1
                     fails += 1
-                    stage.events.append({"kind": "refused", "text": err})
+                    stage.events.append({"kind": "refused", "text": err, "args": c.args if c.args is not None else c.raw[:2000]})
                     self.log("handoff_refused", source=skill.name, to=(c.args or {}).get("next_skill"), why=err)
                     messages.append({"role": "tool", "tool_call_id": c.id, "content": f"[refused] {err}"})
                     continue
@@ -331,6 +377,13 @@ class Runner:
                 stage.events.append({"kind": "result", "status": status, "text": text})
                 shown = text if len(text) <= shown_cap else text[:shown_cap] + "\n[... cut: narrow the query]"
                 messages.append({"role": "tool", "tool_call_id": c.id, "content": shown})
+            if stage.stalled and fails >= 2 * STALL_FAILURES:
+                stage.end = "stall"  # it kept failing after the stall notice: stop spending steps, take the report
+                self.log("stall_stop", skill=skill.name, fails=fails)
+                self.finish_without_tools(run, messages, "[harness] The calls keep failing after the stall notice, so "
+                                          "tools are closed for this run. Write your final report now from the evidence "
+                                          "you have, and say where you stopped.")
+                return "stall", None
             if fails >= STALL_FAILURES and not stage.stalled:
                 stage.stalled = True
                 fb = skill.fallback if (skill.fallback in self.quiver.skills and self.can_hand_off(run)

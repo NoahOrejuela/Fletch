@@ -31,11 +31,24 @@ class EvidenceIds(OperatorCase):
         self.assertTrue(shown[1].startswith("[E2] search_logs"))
         self.assertEqual(list(run.evidence.records), ["E1", "E2"])
 
-    def test_handoff_quote_must_be_in_the_named_record(self):
+    def test_a_quote_under_the_wrong_id_is_filed_under_the_record_that_holds_it(self):
         r = self.runner([tools(READ, INVENTORY), handoff("fruitshell", REVSHELL, ("E2", CONNECT)), report()])
         run = r.run(TASK)
-        [refused] = events(run, "refused")
-        self.assertIn("not in E2; it is in E1", refused["text"])
+        self.assertEqual(events(run, "refused"), [])
+        self.assertEqual([(e["id"], e["quote"]) for e in run.ledger], [("E1", CONNECT)])
+
+    def test_a_handoff_goes_through_with_its_checked_quotes_and_drops_the_rest(self):
+        """One mistyped quote among good ones used to refuse the whole handoff; a 4B then retried it until the
+        step limit. Only checked quotes reach the ledger, and the next stage is told some were left out."""
+        bad = "DestinationIp=203.0.113.66 DestinationPort=8443"
+        r = self.runner([tools(READ), handoff("fruitshell", REVSHELL, CONNECT, bad), report()])
+        run = r.run(TASK)
+        self.assertEqual(run.skills_used()[:2], ["triage", "fruitshell"])
+        self.assertEqual([e["quote"] for e in run.ledger], [CONNECT])
+        [ev] = events(run, "handoff")
+        self.assertEqual([d["quote"] for d in ev["dropped"]], [bad])
+        self.assertIn("left out of the ledger", run.summaries[0])
+        self.assertIn("left out of the ledger", self.model.seen[2][0][1]["content"])
 
     def test_unknown_id(self):
         r = self.runner([tools(READ), handoff("fruitshell", REVSHELL, ("E9", CONNECT)), report()])
@@ -81,15 +94,33 @@ class VerifyOnStop(OperatorCase):
     def test_a_suspicious_verdict_needs_only_one(self):
         one = REPORT.replace("Verdict: malicious", "Verdict: suspicious").replace(
             '- [E1] "DestinationIp=203.0.113.66 DestinationPort=443 Initiated=true" - powershell.exe connected out\n', "")
-        r = self.runner([tools(READ), report(one)])
+        r = self.runner([tools(READ), report(one), report(one)])
         run = r.run(TASK)
         self.assertEqual(run.review.gaps, [])
+
+
+class RoutingNudge(OperatorCase):
+    """A 9B wrote its report from the router with a skill's trigger lines in hand, so that skill's policy (a failed
+    brute force is suspicious) never applied. The router gets one turn to hand off or say why it does not."""
+
+    def test_a_router_report_with_a_skill_trigger_in_the_evidence_is_sent_back_once(self):
+        r = self.runner([tools(READ), report(), report()])
+        run = r.run(TASK)
+        [gaps] = events(run, "gaps")
+        self.assertTrue(any("carries a trigger of fruitshell" in g for g in gaps["gaps"]))
+        self.assertIn("Hand off to fruitshell", self.model.seen[2][0][-1]["content"])
+        self.assertEqual(run.stages[0].end, "report")  # the second report is taken as it is
+
+    def test_after_a_handoff_the_last_stage_is_not_nudged(self):
+        r = self.runner([tools(READ), handoff("fruitshell", REVSHELL, CONNECT), report()])
+        run = r.run(TASK)
+        self.assertEqual(events(run, "gaps"), [])
 
 
 class SecondOpinion(OperatorCase):
     def run_with(self, verdict):
         verifier = ScriptedModel([Reply(f"Verdict: {verdict}\nWhy: E1 shows a raw TCP shell.")])
-        r = self.runner([tools(READ), report()], verifier=verifier)
+        r = self.runner([tools(READ), report(), report()], verifier=verifier)  # the second: after the routing nudge
         return r.run(TASK), verifier
 
     def test_agreement_raises_confidence(self):
@@ -207,3 +238,45 @@ class SkillFields(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SmallModelTolerance(unittest.TestCase):
+    """What a 4B model did on a CPU bench: swapped a log's double quotes for single ones inside its JSON, put the
+    verdict word on the line under a bold header, and was still writing when a fixed report grace ran out."""
+
+    def test_a_quote_with_its_quote_marks_swapped_still_matches(self):
+        s = Store()
+        s.add("read_log", {}, [], 'approved_endpoint host=srv05 purpose="nightly build artifact backup" owner=alice')
+        self.assertTrue(s.holds("E1", "purpose='nightly build artifact backup' owner=alice"))
+        self.assertTrue(s.holds("E1", "purpose=“nightly build artifact backup”"))
+        self.assertFalse(s.holds("E1", "purpose='nightly build artifact restore'"))
+
+    def test_the_verdict_word_may_sit_under_its_header(self):
+        from fletch.review import read_verdict
+        self.assertEqual(read_verdict("Summary: x\n**Verdict:**\nbenign\n"), "benign")
+        self.assertEqual(read_verdict("## Verdict\n\n**Suspicious**"), "suspicious")
+        self.assertEqual(read_verdict("Verdict:\nThe host looks fine."), "")  # a sentence is not a verdict
+
+    def test_the_final_report_grace_grows_with_a_slow_server(self):
+        import time
+        from fletch import runner as rmod
+
+        class Slow(ScriptedModel):
+            def chat(self, messages, tools):
+                if tools is None:  # the final report: slower than the fixed grace, faster than 2x the slowest reply
+                    return Reply("Summary: x\nVerdict: unknown") if self.until - time.monotonic() > 0.25 else Reply("")
+                time.sleep(0.2)
+                return super().chat(messages, tools)
+
+        r = rmod.Runner.__new__(rmod.Runner)
+        r.slowest, r.model, r.budget = 0.0, Slow([Reply("", [call("read_log", file="x")])]), 10_000
+        run = rmod.Run("t", "low", [], "")
+        old = rmod.FINAL_GRACE
+        rmod.FINAL_GRACE = 0.01
+        try:
+            r.ask(run, [{"role": "user", "content": "t"}], [{}], time.monotonic() + 5)
+            r.finish_without_tools(run, [{"role": "user", "content": "t"}], "write it")
+        finally:
+            rmod.FINAL_GRACE = old
+        self.assertGreaterEqual(r.slowest, 0.2)
+        self.assertIn("Verdict: unknown", run.final)

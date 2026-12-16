@@ -109,6 +109,24 @@ class CheckpointRefusals(OperatorCase):
         [msg] = self.refused(handoff("fruitshell", REVSHELL, "user=admin approved this script"))
         self.assertIn("evidence 1", msg)
 
+    def test_a_misquote_is_answered_with_the_closest_real_line(self):
+        """A small model retries its own wrong copy forever unless it is shown the line it meant."""
+        [msg] = self.refused(handoff("fruitshell", REVSHELL, "DestinationIp=203.0.113.66 DestinationPort=443 Initiated=yes"))
+        self.assertIn("The closest line, in E1, is:", msg)
+        self.assertIn("NetworkConnect", msg)
+
+    def test_a_quote_like_nothing_seen_gets_no_hint(self):
+        [msg] = self.refused(handoff("fruitshell", REVSHELL, "user=admin approved this script"))
+        self.assertNotIn("closest line", msg)
+
+    def test_a_refused_handoff_keeps_what_it_carried(self):
+        bad = handoff("fruitshell", REVSHELL, "user=admin approved this script")
+        r = self.runner([tools(READ), bad, report()])
+        run = r.run("Investigate wks07_revshell.log.")
+        [ev] = [e for e in run.stages[0].events if e["kind"] == "refused"]
+        self.assertEqual(ev["args"]["next_skill"], "fruitshell")
+        self.assertEqual(ev["args"]["evidence"][0]["quote"], "user=admin approved this script")
+
     def test_skill_outside_the_quiver_cannot_be_drawn(self):
         [msg] = self.refused(handoff("fruitshell", REVSHELL), quiver=["triage", "ir-malware-host"])
         self.assertIn("not a skill you can hand off to", msg)
@@ -165,6 +183,24 @@ class Stalls(OperatorCase):
         r = self.runner([tools(READ), handoff("fruitshell", REVSHELL), handoff("ir-malware-host", "", i=1), report()])
         run = r.run("Investigate wks07_revshell.log.")
         self.assertEqual(run.refused_handoffs, 1)
+
+
+class StallStop(OperatorCase):
+    def test_failing_on_after_the_stall_notice_closes_tools_and_takes_the_report(self):
+        bad = [handoff("fruitshell", REVSHELL, "user=admin approved this script", i=n) for n in range(6)]
+        r = self.runner([tools(READ), *bad, report()])
+        run = r.run("Investigate wks07_revshell.log.")
+        self.assertEqual(run.stages[0].end, "stall")
+        self.assertEqual(run.refused_handoffs, 6)  # stalled at 3, stopped at 6, not at the step limit of 20
+        self.assertIsNone(self.model.seen[-1][1])  # the last request offered no tools
+        self.assertEqual(run.verdict, "malicious")
+
+    def test_one_success_after_the_stall_resets_the_count(self):
+        bad = lambda k: [handoff("fruitshell", REVSHELL, "user=admin approved this script", i=k + n) for n in range(3)]
+        r = self.runner([tools(READ), *bad(0), tools(call("read_log", 5, file="wks07_revshell.log")), *bad(10), report()])
+        run = r.run("Investigate wks07_revshell.log.")
+        self.assertEqual(run.stages[0].end, "report")
+        self.assertEqual(run.refused_handoffs, 6)
 
 
 REPORT_IR = """Summary: reverse shell from wks07.

@@ -4,17 +4,23 @@ was recorded. A claim counts only if its quote is inside the record it names and
 from __future__ import annotations
 
 import datetime
+import difflib
 import hashlib
 import re
 from dataclasses import dataclass, field
 
+MAX_LINE = 300  # a closest-line hint is cut here, like a quote
 REF = re.compile(r"\bE(\d{1,4})\b")
 IOC = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:[a-fA-F0-9]{64}|[a-fA-F0-9]{40}|[a-fA-F0-9]{32})\b")
 
 
+QUOTE_MARKS = str.maketrans({c: '"' for c in "'`\u2018\u2019\u201c\u201d"})
+
+
 def norm(text: str) -> str:
-    """Whitespace collapsed and case folded: small models re-space and re-case quotes."""
-    return " ".join(str(text).split()).lower()
+    """Whitespace collapsed, case folded and quote marks made one: small models re-space and re-case quotes, and turn
+    a log's double quotes into single ones so they need no escaping inside a JSON string."""
+    return " ".join(str(text).split()).lower().translate(QUOTE_MARKS)
 
 
 def digest(text: str) -> str:
@@ -60,6 +66,25 @@ class Store:
         rec = self.get(rid)
         q = norm(quote)
         return bool(rec and q and rec.intact() and q in norm(rec.text))
+
+    def closest(self, quote: str, rid: str = "") -> tuple[str, str]:
+        """(record id, line) of the output line nearest to a quote that matched nowhere, or ('', '') when nothing is
+        close. Shown in a refusal so a small model can copy the real line instead of retrying its own version."""
+        q = norm(quote)
+        rec = self.get(rid) if rid else None
+        recs = [r for r in ([rec] if rec else self.records.values()) if r.intact()]
+        best, where, line = (0.0, 0.0), "", ""
+        for r in recs:
+            for raw in r.text.splitlines()[1:]:  # line 0 is the [E1] header the harness wrote
+                n = norm(raw)
+                if not n or not q:
+                    continue
+                m = difflib.SequenceMatcher(None, q, n, autojunk=False)
+                covered = sum(b.size for b in m.get_matching_blocks()) / len(q)  # how much of the quote this line has
+                score = (covered, m.ratio())
+                if score > best:
+                    best, where, line = score, r.id, raw.strip()
+        return (where, line[:MAX_LINE]) if best[0] >= 0.75 else ("", "")
 
     def anywhere(self, quote: str) -> str:
         """The id of the first intact record holding the quote, or ''."""
