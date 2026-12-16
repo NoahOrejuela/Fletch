@@ -126,6 +126,7 @@ class Runner:
         self.slowest = 0.0  # seconds, the slowest model reply so far: sizes the final report's grace
         self.last_dropped: list[dict] = []  # the last accepted handoff's quotes that did not check out
         self.verifier = verifier  # a second model for the independent verdict, or None
+        self.case = ""  # unattended runs: every audit line carries it, so `fletch follow` can narrate the case
         self.temperament = registry.temperament
         self.steps_left = 0
         registry.on_call = lambda rec: self.log("tool", **rec)
@@ -134,7 +135,7 @@ class Runner:
 
     def log(self, kind: str, **fields) -> None:
         if self.audit:
-            self.audit.write(kind, **fields)
+            self.audit.write(kind, **fields, **({"case": self.case} if self.case else {}))
 
     # -- prompt --------------------------------------------------------------------------------------------------
     def drawable(self, run: Run) -> list[Skill]:
@@ -300,6 +301,7 @@ class Runner:
             messages.append(reply.message())
             if reply.calls and reply.text.strip():  # what the model said alongside its calls, for the record
                 stage.events.append({"kind": "text", "text": reply.text.strip()[:2000]})
+                self.log("intent", skill=skill.name, text=reply.text.strip()[:500])  # the model's words, labelled so
             if not reply.calls:
                 if not reply.text.strip():
                     stage.events.append({"kind": "bad", "text": "empty reply"})

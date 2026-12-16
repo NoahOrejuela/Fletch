@@ -108,6 +108,11 @@ def _unattended_checks(root: Path, state: Path) -> list[Check]:
     if (state / "STOP").exists():
         out.append(Check("warn", "unattended: state/STOP is set, so nothing runs, acts or expires",
                          f"delete {state / 'STOP'} to resume"))
+    from . import cases
+    holds = [r["id"] for r in cases.listing(state) if r.get("held")]
+    if holds:
+        out.append(Check("warn", f"unattended: case(s) on hold, their autonomous actions queued: {', '.join(holds[:5])}",
+                         f"fletch case resume {holds[0]}"))
     pending = [q for q in u.queue_list(state) if q.get("status") == "pending" and q.get("expires", 0) > u.now()]
     if pending:
         out.append(Check("warn", f"unattended: {len(pending)} action(s) waiting for approval", "fletch queue list"))

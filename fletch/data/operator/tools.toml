@@ -58,6 +58,7 @@ name = "isolate_host"
 description = "Isolate a host from the network through the EDR, leaving the management channel open."
 risk = "probe"
 command = ["python", "scripts/respond.py", "isolate", "{host}"]
+notice_seconds = 120  # unattended: announced two minutes before it runs; `fletch case hold ID` stops it
 timeout = 30
 [tool.args]
 host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true }

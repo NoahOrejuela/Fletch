@@ -42,6 +42,7 @@ class Tool:
     timeout: float = DEFAULT_TIMEOUT
     base: bool = False  # offered in every stage (evidence reading), not only by the skills that list it
     env: tuple[str, ...] = ()  # names of environment variables passed through (secrets go here, never in args)
+    notice: float = 0  # unattended: seconds an autonomous call is announced before it runs, so a person can hold it
 
     def schema(self) -> dict:
         props, required = {}, []
@@ -105,11 +106,16 @@ def parse_tool(raw: dict, allowed: frozenset[str], base: Path) -> Tool:
     where = f"tools.toml tool '{name}'"
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", str(name)):
         raise ConfigError(f"{where}: name must be lowercase letters, digits and '_'")
-    unknown = set(raw) - {"name", "description", "risk", "command", "args", "timeout", "base", "env"}
+    unknown = set(raw) - {"name", "description", "risk", "command", "args", "timeout", "base", "env", "notice_seconds"}
     if unknown:
         raise ConfigError(f"{where}: unknown keys {sorted(unknown)}")
     if raw.get("risk") not in RISKS:
         raise ConfigError(f"{where}: risk must be one of {list(RISKS)}")
+    notice = raw.get("notice_seconds", 0)
+    if isinstance(notice, bool) or not isinstance(notice, (int, float)) or not 0 <= notice <= 3600:
+        raise ConfigError(f"{where}: notice_seconds must be a number from 0 to 3600")
+    if notice and raw["risk"] == "read":
+        raise ConfigError(f"{where}: a read tool is never announced; notice_seconds is for changes and probes")
     cmd = raw.get("command")
     if not isinstance(cmd, list) or not cmd or not all(isinstance(c, str) for c in cmd):
         raise ConfigError(f"{where}: command must be a list of strings")
@@ -138,7 +144,8 @@ def parse_tool(raw: dict, allowed: frozenset[str], base: Path) -> Tool:
     if prog in BUILTIN and raw["risk"] != "read":
         raise ConfigError(f"{where}: built-in utilities are read-only; risk must be 'read'")
     return Tool(name, str(raw.get("description", "")), raw["risk"], tuple(cmd), dict(args),
-                float(raw.get("timeout", DEFAULT_TIMEOUT)), bool(raw.get("base", False)), tuple(raw.get("env", ())))
+                float(raw.get("timeout", DEFAULT_TIMEOUT)), bool(raw.get("base", False)), tuple(raw.get("env", ())),
+                float(notice))
 
 
 def load_tools(path: str | Path) -> dict[str, Tool]:
