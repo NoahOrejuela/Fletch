@@ -20,8 +20,8 @@ class Scenarios(OperatorCase):
         self.op = config.load(self.root)
         self.scenarios = bench.load_scenarios(self.root / "benchmarks", self.op.skills)
 
-    def test_all_sixteen_load(self):
-        self.assertEqual(len(self.scenarios), 16)
+    def test_all_eighteen_load(self):
+        self.assertEqual(len(self.scenarios), 18)
         self.assertEqual({s.verdict for s in self.scenarios}, {"malicious", "suspicious", "benign"})
 
     def test_every_expected_skill_is_reachable_by_a_checked_handoff(self):

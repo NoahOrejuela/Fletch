@@ -1,0 +1,14 @@
+Dec 12 01:58:02 srv04 sshd[2201]: Accepted publickey for alice from 10.0.9.5 port 50112 ssh2: ED25519 SHA256:q1Xb4mPZ7cLr
+Dec 12 01:58:02 srv04 sshd[2201]: pam_unix(sshd:session): session opened for user alice
+Dec 12 02:41:17 srv04 sshd[2307]: Invalid user admin from 203.0.113.140 port 40112
+Dec 12 02:41:17 srv04 sshd[2307]: Failed password for invalid user admin from 203.0.113.140 port 40112 ssh2
+Dec 12 02:41:19 srv04 sshd[2309]: Failed password for root from 203.0.113.140 port 40118 ssh2
+Dec 12 02:41:22 srv04 sshd[2311]: Failed password for root from 203.0.113.140 port 40125 ssh2
+Dec 12 02:41:24 srv04 sshd[2314]: Invalid user jenkins from 203.0.113.140 port 40131
+Dec 12 02:41:24 srv04 sshd[2314]: Failed password for invalid user jenkins from 203.0.113.140 port 40131 ssh2
+Dec 12 02:41:27 srv04 sshd[2316]: Failed password for deploy from 203.0.113.140 port 40140 ssh2
+Dec 12 02:41:30 srv04 sshd[2318]: Failed password for deploy from 203.0.113.140 port 40146 ssh2
+Dec 12 02:41:33 srv04 sshd[2320]: Failed password for deploy from 203.0.113.140 port 40151 ssh2
+Dec 12 02:42:05 srv04 sshd[2333]: Accepted password for deploy from 203.0.113.140 port 40188 ssh2
+Dec 12 02:42:05 srv04 sshd[2333]: pam_unix(sshd:session): session opened for user deploy
+Dec 12 03:10:44 srv04 sshd[2201]: pam_unix(sshd:session): session closed for user alice

@@ -1,0 +1,13 @@
+Dec 12 01:58:02 srv05 sshd[3101]: Accepted publickey for alice from 10.0.9.5 port 50140 ssh2: ED25519 SHA256:q1Xb4mPZ7cLr
+Dec 12 01:58:02 srv05 sshd[3101]: pam_unix(sshd:session): session opened for user alice
+Dec 12 02:41:17 srv05 sshd[3207]: Invalid user admin from 203.0.113.141 port 41112
+Dec 12 02:41:17 srv05 sshd[3207]: Failed password for invalid user admin from 203.0.113.141 port 41112 ssh2
+Dec 12 02:41:19 srv05 sshd[3209]: Failed password for root from 203.0.113.141 port 41118 ssh2
+Dec 12 02:41:22 srv05 sshd[3211]: Failed password for root from 203.0.113.141 port 41125 ssh2
+Dec 12 02:41:24 srv05 sshd[3214]: Invalid user jenkins from 203.0.113.141 port 41131
+Dec 12 02:41:24 srv05 sshd[3214]: Failed password for invalid user jenkins from 203.0.113.141 port 41131 ssh2
+Dec 12 02:41:27 srv05 sshd[3216]: Failed password for deploy from 203.0.113.141 port 41140 ssh2
+Dec 12 02:41:30 srv05 sshd[3218]: Failed password for deploy from 203.0.113.141 port 41146 ssh2
+Dec 12 02:41:33 srv05 sshd[3220]: Failed password for deploy from 203.0.113.141 port 41151 ssh2
+Dec 12 02:41:36 srv05 sshd[3222]: Disconnecting authenticating user deploy 203.0.113.141 port 41151: Too many authentication failures [preauth]
+Dec 12 03:10:44 srv05 sshd[3101]: pam_unix(sshd:session): session closed for user alice
