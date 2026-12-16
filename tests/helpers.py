@@ -21,7 +21,8 @@ Evidence:
 - [E1] "DestinationIp=203.0.113.66 DestinationPort=443 Initiated=true" - powershell.exe connected out
 Verdict: malicious
 Next steps:
-- [change] block 203.0.113.66 for wks07"""
+- [change] block 203.0.113.66 for wks07
+Path: Q1 yes [E1] -> Q2 no -> M1"""
 
 
 def report(text=REPORT):

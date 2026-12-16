@@ -23,6 +23,11 @@ VERSION = re.compile(r"\d+(?:\.\d+){0,2}")  # a shorter trigger ("ps", "ip") mat
 # Decision-flow nodes: "Q1  question ..." and end nodes "M1  malicious: ...", branches "yes -> Q2".
 NODE = re.compile(r"^([QMSBU]\d+)\s", re.M)
 BRANCH = re.compile(r"->\s*([QMSBU]\d+)\b")
+# The checked walk: any "<letter><digits>" node at a line start (Q questions, D/W steps), end nodes M/S/B/U, and
+# edges "<answer> -> <node>" where the answer is yes, no, missing or a few words ("canary seen -> M1").
+FLOW_NODE = re.compile(r"^([A-Z]\d+)\s")
+EDGE = re.compile(r"([a-z][a-z' ]{0,30}?)\s*->\s*([A-Z]\d+)\b", re.I)
+END_VERDICT = {"M": "malicious", "S": "suspicious", "B": "benign", "U": "unknown"}  # an end node's letter is its verdict
 
 
 class SkillError(ValueError):
@@ -166,15 +171,54 @@ def render(skill: Skill, skills: dict[str, Skill]) -> str:
         parts.append(f"# Notes for {skill.name}\n{for_prompt(skill.notes)}")
     if skill.report_sections:
         parts.append("Your final report must have these sections: " + ", ".join(skill.report_sections) + ".")
+    if flow(skill.body):
+        parts.append(PATH_NOTE)
     return "\n\n".join(parts)
 
 
+PATH_NOTE = ("End your report with one Path line naming every node you passed and the answer at each question, then "
+             "the end node, e.g. `Path: Q1 yes [E2] -> Q2 no -> S1`. After each yes, name the record that shows it; "
+             "that record must be quoted in your Evidence. Your Verdict must be the end node's verdict.")
+
+
+def flow(body: str) -> dict[str, dict[str, str]]:
+    """The decision tree in a skill body: node -> {answer: next node}; an end node (M, S, B, U) -> {}. Empty when the
+    skill has no tree. A node's branches are on its own line and the indented lines under it."""
+    tree: dict[str, dict[str, str]] = {}
+    node = ""
+    for line in body.splitlines():
+        m = FLOW_NODE.match(line)
+        if m:
+            node = m.group(1)
+            tree.setdefault(node, {})
+        elif line.strip() and not line[:1].isspace():
+            node = ""  # unindented prose ends the node
+        if node and node[0] not in END_VERDICT:
+            for answer, target in EDGE.findall(line):
+                tree[node].setdefault(" ".join(answer.lower().split()), target)
+    return tree if any(n[0] == "Q" for n in tree) else {}
+
+
+def flow_start(tree: dict[str, dict[str, str]]) -> str:
+    """The first question node in the order written, where every walk starts."""
+    return next((n for n in tree if n[0] == "Q"), "")
+
+
 def flow_problems(body: str) -> list[str]:
-    """Branches to decision-flow nodes that do not exist: they would strand a model mid-flow."""
-    nodes = set(NODE.findall(body))
-    if not nodes:
+    """Branches to missing nodes strand a model mid-flow; a question without both a yes and a no branch, a step with
+    no branch at all, or a node nothing leads to, cannot be walked or checked."""
+    tree = flow(body)
+    if not tree:
         return []
-    return [f"branch to missing node {t}" for t in sorted(set(BRANCH.findall(body)) - nodes)]
+    out = [f"branch to missing node {t}" for t in sorted({t for e in tree.values() for t in e.values()} - set(tree))]
+    for n, edges in tree.items():
+        if n[0] == "Q" and not {"yes", "no"} <= set(edges):
+            out.append(f"question {n} needs both a yes and a no branch")
+        elif n[0] not in END_VERDICT and n[0] != "Q" and not edges:
+            out.append(f"step {n} has no branch to follow")
+    reached = {t for edges in tree.values() for t in edges.values()} | {flow_start(tree)}
+    out += [f"node {n} is never reached from any question" for n in tree if n not in reached]
+    return out
 
 
 def lint(skills: dict[str, Skill], tool_names: set[str], levels: list[str]) -> list[str]:

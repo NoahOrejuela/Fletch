@@ -308,9 +308,10 @@ class Runner:
                     continue
                 rev = review(reply.text, skill, run.evidence, run.task)
                 skipped = self.skipped_skills(run, skill)
-                if (rev.gaps or skipped) and not stage.repaired and self.steps_left > 0 and time.monotonic() < deadline:
+                if (rev.all_gaps or skipped) and not stage.repaired and self.steps_left > 0 and time.monotonic() < deadline:
                     stage.repaired = True  # verify-on-stop: one turn to fix exactly what is listed
-                    gaps = rev.gaps + skipped
+                    gaps = rev.all_gaps + skipped
+                    rev.walk.problems = []  # now listed in gaps: the note must not name them twice
                     stage.events.append({"kind": "gaps", "gaps": gaps, "report": reply.text.strip()[:4000]})
                     self.log("report_gaps", skill=skill.name, gaps=gaps)
                     rev.gaps = gaps
@@ -435,6 +436,7 @@ class Runner:
             run.confidence, run.needs_review = "low", True
         self.log("run_end", skills=run.skills_used(), verdict=run.verdict, confidence=run.confidence,
                  needs_review=run.needs_review, agreement=run.agreement, gaps=run.review.gaps,
+                 path=run.review.walk.as_dict(),
                  scope_violations=run.scope_violations, error=run.error, refused_handoffs=run.refused_handoffs)
         return run
 
@@ -446,7 +448,7 @@ def findings(run: Run, skills: dict[str, Skill]) -> dict:
     return {
         "task": run.task, "verdict": run.verdict, "verified": run.review.verified, "confidence": run.confidence,
         "needs_review": run.needs_review, "second_opinion": {"verdict": run.second_verdict, "agreement": run.agreement},
-        "gaps": run.review.gaps, "corroboration": run.review.corroboration,
+        "gaps": run.review.gaps, "corroboration": run.review.corroboration, "path": run.review.walk.as_dict(),
         "skills": [{"name": s.name, "version": s.version} for s in used],
         "attack": sorted({a for s in used for a in s.attack}),
         "indicators": sorted(set(IOC.findall(run.final)) - set(run.review.ungrounded)),  # only ones a tool returned

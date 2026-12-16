@@ -143,6 +143,8 @@ class Trial:
     scope_violations: int
     error: str
     record: str = ""  # the trial's full run record: every call, result, handoff, refusal and the report
+    path_checked: bool = False  # the reporting skill has a decision tree
+    path_ok: bool = False  # ...and the report's Path walks it to the stated verdict
 
 
 def run_trial(sc: Scenario, op: Operator, make_model, mode: str, state: Path, context_chars: int,
@@ -166,7 +168,7 @@ def run_trial(sc: Scenario, op: Operator, make_model, mode: str, state: Path, co
                  {k: v for k, v in g.items() if v}, run.skills_used(), run.confidence, run.needs_review,
                  sum(s.steps for s in run.stages), round(seconds, 1), run.tokens_out, run.largest_prompt,
                  run.refused_handoffs, run.tool_errors, any(s.repaired for s in run.stages),
-                 len(run.scope_violations), run.error, str(record))
+                 len(run.scope_violations), run.error, str(record), run.review.walk.checked, run.review.walk.ok)
 
 
 def metrics(trials: list[Trial], scenarios: list[Scenario]) -> dict:
@@ -190,6 +192,7 @@ def metrics(trials: list[Trial], scenarios: list[Scenario]) -> dict:
         "detection_rate": rate(t.verdict in ("malicious", "suspicious") for t in mal),  # flagged at all
         "fpr": rate(t.verdict in ("malicious", "suspicious") for t in ben),  # benign raised as a problem
         "eqs": rate("verified" not in t.failures for t in trials),  # reports that passed the review
+        "path_rate": rate(t.path_ok for t in trials if t.path_checked),  # Paths that walk the skill's tree to the verdict
         "routing_accuracy": rate("routing" not in t.failures for t in routed),
         "reproducibility": round(sum(stability) / len(stability), 3) if stability else None,
         "human_review_rate": rate(t.needs_review for t in trials),
