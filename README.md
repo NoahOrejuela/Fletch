@@ -17,7 +17,7 @@ A skill-based harness for **defensive security work on self-hosted models** (GLM
 behind an OpenAI-compatible server), built around a quiver of skills: each skill is one folder holding one
 procedure, and a small core decides which skills a run may draw and enforces every boundary in code.
 
-Standard-library Python 3.11+, no dependencies. Status: **0.9.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
+Standard-library Python 3.11+, no dependencies. Status: **0.10.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
 code, a bench, an improver, an incident report builder with framework fingerprinting, and Lebel decoys with forensic
 telemetry. Beacon, plugins and unattended mode come in later releases (see [DESIGN.md](DESIGN.md)).
 
@@ -232,6 +232,52 @@ second on two cores (about 6,000 when every request carries a payload to extract
 connections answered rather than dropped. Profiles: `fletch lebel new hive`
 for every setting, and the comments in each template.
 
+## Unattended mode
+
+`fletch watch` turns alerts into runs with nobody at the terminal. Alerts are JSON files dropped into
+`state/inbox/` by whatever raises them now (a Wazuh integration, a Splunk alert action, cron); Lebel decoy hits
+become alerts on their own (a canary used, a framework indicator, bait taken at one decoy and used at another).
+Rules in `operator/unattended.toml` match alert fields and set the task, temperament, quiver and starting skill.
+
+```sh
+fletch watch                        # a pass every 30 s; --every N to change it
+fletch watch --once                 # one pass, for cron or Windows Task Scheduler
+fletch queue list                   # what runs queued for a person, with why and the time left
+fletch queue approve ID             # runs it now, through every check again; --alert ID takes all of one alert's
+fletch queue deny ID
+```
+
+**Autonomy is granted per rule, tool by tool, and bounded per argument.** Read tools always run, so a run gathers its
+own evidence. For changes and probes, a rule's `auto` list says what may run on its own, mid-run, the moment the
+model calls it; everything else is queued, and the model is told it was queued, not done. In unattended runs this
+holds whatever the temperament's own approval setting says, so `high` grants no autonomy a rule did not:
+
+```toml
+auto = [
+  { tool = "block_destination", args = { address = { not_in_cidr = ["10.0.0.0/8", "192.168.0.0/16"] } } },
+  { tool = "lebel_deploy", args = { bind = ["127.0.0.1", "10.0.0.0/8"] } },
+]
+```
+
+A bound is an exact value, a list of options, an address range, or a table of `min`, `max`, `contains`, `pattern`,
+`in_cidr` and `not_in_cidr`. A call outside its bounds is queued with the reason, and so is one whose argument a bound
+cannot check: autonomy fails closed. Every normal check still applies to an autonomous call: temperament, scope,
+argument patterns. Alert text reaches the model only as short quoted values and as data, never as instructions.
+
+**Guards.** Budgets for autonomous actions per run and per hour. `[expire]` undoes an autonomous change after a set
+time with the same arguments (a decoy started on its own is stopped after 24 hours) and retries an undo that fails
+until it works. A run rate limit and de-duplication keep an alert storm to one run; a decoy scan storm becomes alerts
+over several passes. After repeated model-server failures the watcher pauses. `touch state/STOP` stops new runs,
+autonomous actions, expiries and approvals at once. Approving a queued action refuses it if it expired (60 minutes by
+default) or if tools, temperaments, scope or rules changed since it was queued.
+
+**Crash-safe.** Each alert is claimed by renaming it, so a crash never loses one or handles it twice; one whose run
+stopped the watcher twice is parked in `state/inbox/failed/` with the reason. An autonomous change is recorded before
+the run goes on, so a kill mid-run still counts it and still undoes it. One watcher at a time, on every OS. Each
+alert's result (verdict, confidence, decision path, second opinion, what ran on its own, what was queued) lands in
+`state/inbox/done/<alert>.result.json`, and `sink` names a tool to run with it (a script that posts to your chat).
+`fletch doctor` says when the watcher last ran, and lists pending approvals, parked alerts and failing undos.
+
 ## Improving skills
 
 `fletch improve` makes skills better at the bench by editing their `notes.md`, one small checked edit per round:
@@ -303,6 +349,7 @@ indicators, skill versions, ATT&CK ids) are written to `state/runs/`, readable o
 | `operator/tools.toml` | The only tools a run can call: fixed commands, no shell, `read` / `change` / `probe` risk, `base = true` for evidence tools offered in every stage. |
 | `operator/temperament.toml` | Levels, lowest first: allowed risk classes, approval (`auto`, `ask`, `deny`), step, time and stage limits, stance, `review_below`. |
 | `operator/scope.toml` | The assets a run may act on (host patterns, networks). Without it, every scope-checked argument is refused. |
+| `operator/unattended.toml` | Unattended mode: rules that route alerts to runs, the tools each rule may run on its own and their bounds, budgets, expiries, the notifier. |
 
 The starter folder ships a `triage` router, `fruitshell` (a decision flow),
 `ir-malware-host` (its fallback), the `reading-attacker-content` method, and example response tools that only

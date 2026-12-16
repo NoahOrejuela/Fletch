@@ -191,6 +191,83 @@ def cmd_run(a) -> int:
     return 0
 
 
+def cmd_watch(a) -> int:
+    """Unattended mode: handle the inbox, then wait and do it again. The operator folder is read again every pass, so
+    a rule edit applies at once; an edit with a mistake pauses the watcher with the problem, it does not stop it."""
+    import time
+
+    from . import unattended as u
+    op = config.load(a.operator)
+    problems = op.problems() or u.config_problems(op)
+    if problems or not (Path(op.root) / "unattended.toml").is_file():
+        for p_ in problems or ["no unattended.toml in the operator folder: copy the example from `fletch init`"]:
+            print(f"problem: {p_}", file=sys.stderr)
+        return 2
+    if code := _gate(_main_model(), _named("FLETCH_VERIFY", "second-opinion model"), context_chars=a.context_chars):
+        return code
+    verifier = _verifier if os.environ.get("FLETCH_VERIFY_MODEL") else None
+    print(f"watching {Path(a.state) / 'inbox'}" + ("" if a.once else f" every {a.every:g}s (Ctrl-C to stop)"),
+          file=sys.stderr)
+    while True:
+        try:
+            op = config.load(a.operator)
+            if (problems := op.problems() or u.config_problems(op)):
+                print("paused, the operator folder has problems: " + "; ".join(problems), file=sys.stderr)
+            else:
+                out = u.watch_once(op, Path(a.state), Model, verifier, context_chars=a.context_chars,
+                                   every=0 if a.once else a.every)
+                for line in ([f"ran {n}" for n in out.ran] + [f"skipped {s}" for s in out.skipped] +
+                             [f"undo {s}" for s in out.undone] + out.notes +
+                             ([f"{len(out.waiting)} alert(s) waiting"] if out.waiting else []) +
+                             ([f"{out.new_alerts} new decoy alert(s)"] if out.new_alerts else [])):
+                    print(line, file=sys.stderr)
+        except (ValueError, OSError) as exc:  # a mistake or the disk: say it, keep watching
+            if a.once:
+                raise
+            print(f"error: {exc}", file=sys.stderr)
+        if a.once:
+            return 0
+        time.sleep(a.every)
+
+
+def cmd_queue(a) -> int:
+    from . import unattended as u
+    items = u.queue_list(Path(a.state))
+    if a.action == "list":
+        shown = [q for q in items if a.all or q.get("status") == "pending"]
+        for q in shown:
+            left = (q.get("expires", 0) - u.now()) / 60
+            when = f"{left:.0f} min left" if q.get("status") == "pending" and left > 0 else q.get("status")
+            print(f"{q['id']}  {q['tool']} {json.dumps(q['args'], ensure_ascii=False)}  [{when}]  alert {q.get('alert')}"
+                  f" (rule {q.get('rule')}): {q.get('why_queued')}")
+        if not shown:
+            print("nothing pending" if not a.all else "the queue is empty")
+        return 0
+    ids = list(a.ids)
+    if a.alert:
+        ids += [q["id"] for q in items if q.get("status") == "pending" and q.get("alert") == a.alert]
+    if not ids:
+        print("name queue ids, or --alert ALERT", file=sys.stderr)
+        return 2
+    if a.action == "show":
+        for qid in ids:
+            rec = next((q for q in items if q["id"] == qid), None)
+            print(json.dumps(rec, indent=1) if rec else f"no queued action '{qid}'")
+        return 0
+    op = config.load(a.operator)
+    code = 0
+    for qid in ids:
+        try:
+            note = u.queue_decide(op, Path(a.state), qid, a.action == "approve")
+            status = next((q["status"] for q in u.queue_list(Path(a.state)) if q["id"] == qid), "")
+            print(f"{qid}: {status}: {note[:500]}")
+            code = code or (0 if status in ("approved", "denied") else 1)
+        except ValueError as exc:
+            print(f"{qid}: {exc}", file=sys.stderr)
+            code = 2
+    return code
+
+
 def _verifier():
     if not os.environ.get("FLETCH_VERIFY_MODEL"):  # a second model for the independent verdict
         return None
@@ -477,6 +554,17 @@ def main(argv=None) -> int:
     s = sub.add_parser("lebel", add_help=False, help="decoy services: fletch lebel --help")
     s.add_argument("args", nargs=argparse.REMAINDER)
     s.set_defaults(fn=cmd_lebel)
+    s = sub.add_parser("watch", help="unattended mode: run the alerts dropped into state/inbox/ (operator/unattended.toml)")
+    s.add_argument("--once", action="store_true", help="one pass, then exit (for cron or Task Scheduler)")
+    s.add_argument("--every", type=float, default=30, help="seconds between passes (default 30)")
+    s.add_argument("--context-chars", type=int, default=48_000, help="conversation budget per stage")
+    s.set_defaults(fn=cmd_watch)
+    s = sub.add_parser("queue", help="actions unattended runs queued for a person: list | show | approve | deny")
+    s.add_argument("action", choices=["list", "show", "approve", "deny"])
+    s.add_argument("ids", nargs="*", help="queue ids (see queue list)")
+    s.add_argument("--alert", default="", help="every pending action of this alert")
+    s.add_argument("--all", action="store_true", help="list: decided ones too")
+    s.set_defaults(fn=cmd_queue)
     s = sub.add_parser("show", help="print a run record (state/runs or state/bench/runs) as a readable transcript")
     s.add_argument("record")
     s.set_defaults(fn=cmd_show)

@@ -1,6 +1,7 @@
 """`fletch doctor`: every check at once, each failure with its fix. Exit 0 when nothing failed, 1 otherwise."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -88,6 +89,44 @@ def _lebel_checks(root: Path) -> list[Check]:
     return [Check("ok", f"lebel: ports {', '.join(str(p.port) for p in hive.profiles if p.port)} free on {hive.bind}")]
 
 
+def _unattended_checks(root: Path, state: Path) -> list[Check]:
+    """Only when unattended mode is set up: is the watcher alive, is anything stuck, is anything waiting on a person."""
+    if not (root / "unattended.toml").is_file():
+        return []
+    from . import unattended as u
+    out = []
+    beat = u.heartbeat(state)
+    if beat is None:
+        out.append(Check("info", "unattended: the watcher has not run yet", "fletch watch (or fletch watch --once from "
+                                                                          "cron or Task Scheduler)"))
+    else:
+        age, every = u.now() - float(beat.get("t", 0)), float(beat.get("every") or 0)
+        late = every and age > max(3 * every, 120)
+        out.append(Check("warn" if late else "ok",
+                         f"unattended: last pass {age / 60:.0f} min ago" + (f" (it runs every {every:g}s)" if every else ""),
+                         "the watcher may have stopped: check its terminal or service, then fletch watch" if late else ""))
+    if (state / "STOP").exists():
+        out.append(Check("warn", "unattended: state/STOP is set, so nothing runs, acts or expires",
+                         f"delete {state / 'STOP'} to resume"))
+    pending = [q for q in u.queue_list(state) if q.get("status") == "pending" and q.get("expires", 0) > u.now()]
+    if pending:
+        out.append(Check("warn", f"unattended: {len(pending)} action(s) waiting for approval", "fletch queue list"))
+    failed = sorted((state / "inbox" / "failed").glob("*.error.txt")) if (state / "inbox" / "failed").is_dir() else []
+    if failed:
+        out.append(Check("warn", f"unattended: {len(failed)} alert(s) parked in inbox/failed",
+                         f"read {failed[-1]}, fix the cause, then move the alert back to the inbox"))
+    try:
+        led = json.loads((state / "unattended" / "ledger.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        led = {}
+    stuck = [x for x in led.get("undo", []) if x.get("attempts", 0) > 0]
+    if stuck:
+        out.append(Check("warn", f"unattended: {len(stuck)} expiry undo(s) failing, e.g. {stuck[0]['tool']} "
+                                 f"after {stuck[0]['after']} ({stuck[0]['attempts']} attempts)",
+                         "the audit log's unattended_expired lines say why; it is retried every 10 minutes"))
+    return out
+
+
 def _optional_models(context_chars: int) -> list[Check]:
     out = []
     for prefix, label in (("FLETCH_VERIFY", "second-opinion model"), ("FLETCH_REPORT", "report model"),
@@ -124,6 +163,7 @@ def run(operator: str, state: str, *, context_chars: int = 48_000, out=None) -> 
     if op is not None:
         checks.append(_intel_check(Path(operator)))
         checks += _lebel_checks(Path(operator))
+        checks += _unattended_checks(Path(operator), Path(state))
     for c in checks:
         print(f"  {MARK[c.level]}  {c.what}", file=out)
         if c.fix and c.level != "ok":

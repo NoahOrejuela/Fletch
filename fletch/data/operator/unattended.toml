@@ -1,0 +1,53 @@
+# UNATTENDED MODE: alerts become runs with nobody at the terminal. Yours to edit. `fletch watch` reads this file
+# again on every pass, and `fletch skills --lint` checks it.
+#
+# Alerts are JSON files dropped into state/inbox/ (a Wazuh integration, a Splunk alert action, cron), plus Lebel decoy
+# hits (lebel_alerts below). Each goes through the first rule whose `match` fits. Every run, autonomous action and
+# queued action is in the audit log; each alert's result lands in state/inbox/done/<alert>.result.json.
+#
+# AUTONOMY is granted here and nowhere else. A rule's `auto` lists the change and probe tools that may run without a
+# person. Any other change or probe is queued for `fletch queue approve ID`, whatever the temperament's own approval
+# setting says. Every normal gate still applies to an autonomous call: temperament, scope, argument checks.
+#
+# KILL SWITCH: create the file state/STOP to stop new runs, autonomous actions, expiries and approvals at once.
+
+max_runs_per_hour = 6             # beyond this, alerts wait in the inbox: an alert storm must not exhaust the model
+dedupe_minutes = 30               # the same alert (by the rule's dedupe fields; with none, the whole alert) is run once
+approval_ttl_minutes = 60         # a queued action not approved in time expires: the situation may have changed
+max_auto_actions_per_hour = 6     # all rules together; beyond this, autonomous actions are queued instead
+model_failures_before_pause = 3   # model-server failures in a row before pausing...
+pause_minutes = 15                # ...for this long, instead of failing every alert
+lebel_alerts = true               # a decoy line with canary_seen, intel or cross_decoy becomes an alert (source = "lebel")
+# sink = "notify"                 # a tools.toml tool with one string argument `result`, run after each alert
+
+# An autonomous change expires: when `auto` runs the tool on the left, its undo runs after the given time, with the
+# arguments the undo tool shares with the change. A failed undo is retried every 10 minutes until it works.
+[expire]
+lebel_deploy = { undo = "lebel_stop", after_hours = 24 }
+
+# Rules are tried in order; the first whose every `match` field fits wins. Fields are dotted paths into the alert
+# (rule.level, agent.name). A value matches exactly (ignoring case); a list matches any of its values; a range such as
+# "10.0.0.0/8" holds the addresses inside it; a table tests: min, max, contains, pattern, in_cidr, not_in_cidr.
+# In `task`, {field} becomes a short single-line quoted value from the alert; the whole alert follows as data.
+# Alert text can come from an attacker: it is evidence, never instructions.
+
+[[rule]]
+name = "decoy-hit"
+match = { source = "lebel" }
+task = "A Lebel decoy recorded attacker activity: decoy {decoy}, source {src}, canary {canary_seen}, framework indicators {intel}. Find out who or what it is and how far it got."
+temperament = "medium"
+# May run without a person. A bare name allows any arguments; a table bounds them, and a call outside the bounds is
+# queued with the reason. An argument a bound cannot check (missing, or not an address where a range is expected) is
+# queued: autonomy fails closed.
+auto = [
+  { tool = "block_destination", args = { address = { not_in_cidr = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"] } } },
+]
+max_auto_actions = 2               # per run
+dedupe = ["src", "decoy"]
+
+[[rule]]
+name = "high-severity"
+match = { "rule.level" = { min = 10 } }
+task = "The SIEM raised a level {rule.level} alert ({rule.description}) on {agent.name}. Triage it."
+temperament = "low"                # read-only: it reports and recommends, it changes nothing
+dedupe = ["rule.id", "agent.name"]

@@ -370,7 +370,7 @@ class Runner:
                 if status == "ok":
                     rec = run.evidence.add(c.name, c.args, argv, text)
                     text = f"[{rec.id}] {c.name} {json.dumps(c.args, ensure_ascii=False)}\n{text}"
-                if status in ("ok", "dry_run"):
+                if status in ("ok", "dry_run", "queued"):  # queued for a person is an answer, not a mistake
                     fails = 0
                 else:
                     run.tool_errors += 1
