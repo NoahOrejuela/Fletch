@@ -251,3 +251,13 @@ class Expire(RespondLines):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BoldHeaders(unittest.TestCase):
+    def test_a_bold_header_with_the_colon_inside_leaves_no_stray_bullet(self):
+        from fletch.review import evidence_lines, has_section
+        for header in ("**Evidence:**", "**Evidence**:", "## Evidence", "Evidence:", "*Evidence:*"):
+            report = f"Summary: x\n{header}\n- [E1] \"a b c\" - why\nVerdict: malicious"
+            self.assertEqual(evidence_lines(report, ["Summary", "Evidence", "Verdict"]), ['[E1] "a b c" - why'], header)
+            self.assertTrue(has_section(report, "Evidence"))
+        self.assertEqual(evidence_lines("**Evidence:** [E1] \"a\"\n", ["Evidence"]), ['[E1] "a"'])

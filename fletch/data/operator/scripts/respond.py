@@ -10,6 +10,7 @@ but these commands.
     isolate H / release H            host H from the network
     check-blocked H A out|in         prints "state: blocked" or "state: open"
     check-isolated H                 prints "state: isolated" or "state: connected"
+    triage H                         prints what a triage collection would gather (processes, connections, logins)
 """
 
 import json
@@ -53,6 +54,10 @@ def main(argv: list[str]) -> int:
     elif action == "check-blocked" and len(target) == 3:
         rule = [target[2], target[0].lower(), target[1]]
         print("state: blocked" if rule in state["blocked"] else "state: open")
+        return 0
+    elif action == "triage" and len(target) == 1:
+        print(f"[example tool] triage of {target[0]}: would collect the process tree, open connections, logged-in "
+              "users, recent logins and persistence locations, and hash each file collected. Wire this to your EDR.")
         return 0
     elif action == "check-isolated" and len(target) == 1:
         print("state: isolated" if target[0].lower() in state["isolated"] else "state: connected")

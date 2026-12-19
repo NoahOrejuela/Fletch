@@ -17,9 +17,9 @@ A skill-based harness for **defensive security work on self-hosted models** (GLM
 behind an OpenAI-compatible server), built around a quiver of skills: each skill is one folder holding one
 procedure, and a small core decides which skills a run may draw and enforces every boundary in code.
 
-Standard-library Python 3.11+, no dependencies. Status: **0.12.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
+Standard-library Python 3.11+, no dependencies. Status: **0.13.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
 code, a bench, an improver, an incident report builder with framework fingerprinting, and Lebel decoys with forensic
-telemetry. Beacon, plugins and pursuit of confident verdicts come in later releases (see [DESIGN.md](DESIGN.md)).
+telemetry, unattended mode, and pursuit of confident malicious verdicts. Beacon and plugins come in later releases (see [DESIGN.md](DESIGN.md)).
 
 **Early software.** It is built to be tried, poked and broken: expect rough edges, and open an issue with the output of
 `fletch doctor` when something misbehaves. The design is in [DESIGN.md](DESIGN.md).
@@ -305,6 +305,66 @@ before an autonomous call runs it. `fletch case hold ID` during that time, or `s
 action instead; a held case queues every autonomous action until `fletch case resume ID`. The notifier tool (`sink`)
 is run for notices and holds too (`notify` in unattended.toml), so a person who is not watching still has the window.
 `fletch case list` and `fletch case show ID` give the cases and their records.
+
+### Pursuit: a confident verdict, carried out
+
+A rule with a `[rule.pursue]` table (the starter's `host-intrusion` rule has one) goes further. When the run ends
+malicious at high confidence, on an end node whose skill prescribes a response (`Respond:`), Fletch carries out that
+response on its own and narrates it:
+
+```
+$ fletch follow edr-wks07
+...      VERDICT  malicious · confidence high · path ok M1 · second model agree
+...      PURSUE   wks07 · fruitshell M1 prescribes block_destination, isolate_host · on its own · second key qwen35-4b
+...      PHASE    scope
+...      FOUND    no other in-scope host shows 203.0.113.66
+...      PHASE    preserve
+...      PRESERVE collect_triage on wks07 · sha256 ca1a6b8fc69a8fa0 · collect_triage-wks07.txt
+...      PHASE    contain
+...      KEY      block_destination host=wks07 address=203.0.113.66 · second key (qwen35-4b) says APPROVE
+...      CHECK    block_destination host=wks07 address=203.0.113.66 · passed: every check passed
+...      RESULT   block_destination host=wks07 address=203.0.113.66 · ok · pursuit
+...      VERIFY   block_destination host=wks07 address=203.0.113.66 · in effect
+...      NOTICE   isolate_host host=wks07 in 120 s · fletch case hold edr-wks07 to stop it
+...      RESULT   isolate_host host=wks07 · ok · pursuit
+...      VERIFY   isolate_host host=wks07 · in effect
+...      CONTAINED 2 action(s) on wks07, each verified · containment is not removal · fletch case release edr-wks07 when it is clean
+```
+
+- **What starts it**, all six or nothing: a `pursue` table on the rule; malicious at high confidence; a `Respond:`
+  line on the end node the report walked to; a second-key model (`FLETCH_VERIFY_MODEL`) that is a different model
+  from the one that reached the verdict; no STOP, hold or scope violation, and the hourly budget
+  (`max_pursuits_per_hour`, 2) not used up; and no open pursuit already on that host (a new alert on it joins that
+  case instead). Otherwise the log says `SKIPPED` and why.
+- **Scope, preserve, contain, verify.** Each indicator in the cited evidence is searched in the rule's `sources`;
+  other in-scope hosts it reached are named, and pursued too with `scope = "fleet"`. The `preserve` tools run on every
+  target and their output is kept with a hash, before anything disruptive. Then the prescribed actions, least
+  disruptive first: an argument whose role is the target is filled in by code; for the rest (the relay address, say)
+  the model is shown the evidence and the candidates and fills them in. Each action is then checked by its own
+  `verify` read tool after `settle_seconds`, and checked again `rechecks` times, `recheck_minutes` apart, together with
+  a fresh search for the indicators: a change that stops holding, or an indicator that shows up again, is `RETURNED`
+  and pauses the case.
+- **Every action, before it runs:** the kill switch and holds; prescribed by the skill and not already done; the
+  registry's argument, scope and temperament checks; the rule's `auto` bounds for that tool, if any; provenance (each
+  value appears whole, as its kind, in a verified evidence line, so `10.0.0.5` never passes on `10.0.0.50`); protected
+  assets (`protect` in scope.toml, and Fletch's own host and model servers); the caps (`max_changes`,
+  `max_hosts_isolated`, `max_minutes`, and the operator's files unchanged since the plan); the second key, which sees
+  the action and the line behind each value and must answer exactly `APPROVE`; then the intent is written to the case
+  journal and synced, the notice runs, and the action runs.
+- **Pauses, not guesses.** Two second-key refusals, a failed action or check, a cap, a hold, STOP or the time limit
+  pause the case with the reason. `fletch case resume ID` lets the next watch pass carry on, every check run again.
+  The model has a `report_problem` tool in every unattended run; what it reports reaches the notifier.
+- **Undo.** `fletch case release ID` runs each action's `undo`, newest first, and checks each with the action's
+  verify tool (the change must be gone). `--only ACTION` undoes one; a rule's own `auto` actions in the run are
+  journaled and released the same way. Containment never expires on its own: `remind_after_hours` tells the notifier
+  again, and `fletch doctor` lists every change still in effect.
+- **See it first.** `fletch case rehearse ALERT.json` runs one alert through everything, the second key included, in a
+  state folder of its own, with every change and probe checked and none run. `fletch case show ID --plan` gives the
+  plan and each action's state, with the evidence line behind each value. `auto = false` in the pursue table does the
+  same planning and checking on real alerts, then queues each action for `fletch queue approve`.
+- **Crash safety.** The journal (`state/cases/ID.journal.jsonl`) records each action's intent before it runs. An
+  action that started and never finished is checked with its verify tool on the next pass, never run again; if the
+  check cannot tell, the case pauses as uncertain.
 
 ## Improving skills
 

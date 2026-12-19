@@ -40,7 +40,7 @@ def read_verdict(report: str) -> str:
 
 
 def _header(name: str) -> re.Pattern:
-    return re.compile(rf"^\s*(?:#+\s*)?\**{re.escape(name)}\**\s*:?", re.I)
+    return re.compile(rf"^\s*(?:#+\s*)?\**{re.escape(name)}\**\s*:?(?:\s*\*+)?", re.I)  # **Evidence:** too
 
 
 def has_section(report: str, name: str) -> bool:

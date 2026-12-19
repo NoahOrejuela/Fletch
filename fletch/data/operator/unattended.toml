@@ -53,3 +53,37 @@ match = { "rule.level" = { min = 10 } }
 task = "The SIEM raised a level {rule.level} alert ({rule.description}) on {agent.name}. Triage it."
 temperament = "low"                # read-only: it reports and recommends, it changes nothing
 dedupe = ["rule.id", "agent.name"]
+
+# max_pursuits_per_hour = 2      # all rules together; a pursuit beyond this is skipped, with the reason
+
+# PURSUIT: a malicious verdict at high confidence, on an end node whose skill prescribes a response (`Respond:` in
+# the skill), is carried out on its own: scope (each indicator searched in `sources`), preserve (the `preserve`
+# tools on every target), contain (the prescribed actions; the model fills in arguments, code checks each value
+# against the verified evidence lines), verify (each action's own check, and again later). Before each action a
+# second, different model (FLETCH_VERIFY_MODEL) must answer APPROVE. Anything that cannot go ahead pauses the case.
+# `fletch follow` narrates it; `fletch case release ID` undoes it; `fletch case rehearse ALERT.json` shows what
+# would happen without running anything.
+[[rule]]
+name = "host-intrusion"
+match = { source = "edr", severity = { min = 8 } }
+task = "The EDR raised a severity {severity} alert on {host}: {title}. Triage it with the logs it names ({logs}) and the asset inventory inventory.log."
+temperament = "high"
+dedupe = ["host", "title"]
+[rule.pursue]
+host_field = "host"               # the alert field naming the host; it must be in scope.toml
+preserve = ["collect_triage"]     # run on every target before anything disruptive
+order = "preserve-first"          # or "contain-first": blocks first, then preserve, then isolation
+scope = "host"                    # "fleet": other in-scope hosts an indicator reached are pursued too (else named)
+second_key = "every"              # or "disruptive": only isolation-type actions need the second key
+max_changes = 5                   # per case
+max_hosts_isolated = 1            # per case
+max_minutes = 30                  # from the start of the pursuit
+recheck_minutes = 15              # containment checked again this often...
+rechecks = 2                      # ...this many times: removal is not the same as staying out
+remind_after_hours = 8            # still contained after this long: the notifier is told again
+sources = [
+  { tool = "search_logs", args = { file = "srv04_telemetry.log" }, value = "pattern" },
+  { tool = "search_logs", args = { file = "srv05_telemetry.log" }, value = "pattern" },
+  { tool = "search_logs", args = { file = "app03_shell.log" }, value = "pattern" },
+  { tool = "search_logs", args = { file = "wks07_revshell.log" }, value = "pattern" },
+]

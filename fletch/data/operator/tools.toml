@@ -41,6 +41,14 @@ timeout = 30
 [tool.args]
 value = { type = "string", description = "the exact value copied from the evidence" }
 
+[[tool]]
+name = "collect_triage"
+description = "Collect a triage package from a host (process tree, connections, logins, persistence) before anything changes it."
+risk = "read"
+command = ["python", "scripts/respond.py", "triage", "{host}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+
 # Example response tools. scripts/respond.py only prints what it would do: replace it with your own tooling.
 # A change a pursuit may run says how to reverse it (undo: another tool, given the arguments the two share) and how
 # to check it took effect (verify: a read tool and the pattern its output must show). `kind` on an argument says

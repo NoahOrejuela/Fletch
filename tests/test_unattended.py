@@ -512,7 +512,7 @@ class Config(OperatorCase):
 
     def test_the_shipped_rules_lint_clean(self):
         self.assertEqual(config.load(self.root).problems(), [])
-        self.assertEqual(len(u.load_config(config.load(self.root)).rules), 2)
+        self.assertEqual(len(u.load_config(config.load(self.root)).rules), 3)  # decoy-hit, high-severity, host-intrusion (pursues)
 
     def test_mistakes_are_found_before_any_run(self):
         p = "\n".join(self.problems('''
