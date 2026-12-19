@@ -284,10 +284,14 @@ def cmd_case(a) -> int:
     from . import cases
     state = Path(a.state)
     who = os.environ.get("USER") or os.environ.get("USERNAME") or "operator"
+    from . import journal
+    if a.action == "rehearse":
+        return _rehearse(a)
     if a.action == "list":
         recs = cases.listing(state)
         for r in recs[-a.last:]:
-            flags = " · HELD" if r.get("held") else ""
+            p_ = journal.replay(state, r.get("id", "")).state if r.get("id") else ""
+            flags = (" · HELD" if r.get("held") else "") + (f" · pursuit {p_}" if p_ else "")
             verdict = f"{r.get('verdict') or '-'} / {r.get('confidence') or '-'}" if r.get("status") == "done" else ""
             print(f"{r.get('id'):<32} {r.get('status', '?'):<8} {verdict:<22} rule {r.get('rule', '?')} · "
                   f"{r.get('auto', 0)} on its own, {r.get('queued', 0)} queued · opened {r.get('opened', '')}{flags}")
@@ -301,8 +305,20 @@ def cmd_case(a) -> int:
     if cases.read(state, a.case) is None:
         raise cases.CaseError(f"no case '{a.case}' (see `fletch case list`)")
     if a.action == "show":
+        if a.plan:
+            return _show_plan(state, a.case)
         print(json.dumps(cases.read(state, a.case), indent=1))
         return cases.follow(state / "audit.jsonl", a.case, wait=False)
+    if a.action == "release":
+        from . import pursuit
+        from . import unattended as u
+        op = config.load(a.operator)
+        cfg = u.load_config(op) if (Path(op.root) / "unattended.toml").is_file() else None
+        for line in pursuit.release(op, state, a.case, only=a.only, who=who, cfg=cfg):
+            print(line)
+        left = journal.replay(state, a.case).in_effect()
+        print(f"{len(left)} change(s) still in effect" + ("" if not left else ": " + ", ".join(x.id for x in left)))
+        return 1 if left and not a.only else 0
     if a.action == "hold":
         cases.hold(state, a.case, who)
         audit.Audit(state / "audit.jsonl").write("case_hold", case=a.case, by=who)
@@ -312,8 +328,56 @@ def cmd_case(a) -> int:
     lifted = cases.resume(state, a.case)
     if lifted:
         audit.Audit(state / "audit.jsonl").write("case_resume", case=a.case, by=who)
+    c = journal.replay(state, a.case)
+    if c.state == "paused":  # the next watch pass carries the pursuit on, every check run again
+        journal.append(state, a.case, "resumed", by=who)
+        audit.Audit(state / "audit.jsonl").write("pursue_resumed", case=a.case, by=who)
+        print(f"case {a.case}: pursuit resumed (was paused: {c.paused_why}); the next watch pass carries it on")
+        return 0
     print(f"case {a.case} resumed" if lifted else f"case {a.case} was not held")
     return 0
+
+
+def _show_plan(state: Path, case: str) -> int:
+    from . import journal
+    c = journal.replay(state, case)
+    if not c.plan and not c.actions:
+        print(f"case {case} has no pursuit and no journaled action")
+        return 0
+    if c.plan:
+        p = c.plan
+        print(f"pursuit {c.state}{' (' + c.paused_why + ')' if c.paused_why else ''} · host {p.get('host')} · targets "
+              f"{', '.join(p.get('targets', []))} · rule {p.get('rule')} at {p.get('temperament')}")
+        print(f"from {p.get('skill')} {p.get('version')} end node {p.get('end')}: {p.get('end_text')}")
+        print(f"second key {p.get('second_key_model')} · {'on its own' if p.get('pursue', {}).get('auto') else 'queued'}"
+              f" · phase {c.phase or '-'}")
+    for a in sorted(c.actions.values(), key=lambda x: x.t):
+        args = " ".join(f"{k}={v}" for k, v in a.args.items())
+        print(f"  {a.id}  {a.state:<10} {a.source:<7} {a.tool} {args}")
+        for arg, q in a.provenance.items():
+            print(f"             {arg} from [{q.get('id')}] {q.get('quote', '')[:110]}")
+    return 0
+
+
+def _rehearse(a) -> int:
+    from . import cases
+    from . import unattended as u
+    alert = Path(a.case)
+    if not alert.is_file():
+        print(f"rehearse needs an alert JSON file: {a.case}", file=sys.stderr)
+        return 2
+    op = config.load(a.operator)
+    if (problems := op.problems() or u.config_problems(op)):
+        for p_ in problems:
+            print(f"problem: {p_}", file=sys.stderr)
+        return 2
+    if code := _gate(_main_model(), _named("FLETCH_VERIFY", "second-opinion model"), context_chars=a.context_chars):
+        return code
+    verifier = _verifier if os.environ.get("FLETCH_VERIFY_MODEL") else None
+    case, folder = u.rehearse(op, alert, Path(a.state), Model, verifier, context_chars=a.context_chars)
+    print(f"rehearsal in {folder}: every change and probe checked, none run", file=sys.stderr)
+    cases.follow(folder / "audit.jsonl", case, wait=False)
+    return _show_plan(folder, case)
 
 
 def _verifier():
@@ -617,10 +681,14 @@ def main(argv=None) -> int:
     s.add_argument("case", nargs="?", default="", help="one case (default: every case)")
     s.add_argument("--no-wait", action="store_true", help="print what is there and exit")
     s.set_defaults(fn=cmd_follow)
-    s = sub.add_parser("case", help="unattended cases: list | show ID | hold ID | resume ID")
-    s.add_argument("action", choices=["list", "show", "hold", "resume"])
-    s.add_argument("case", nargs="?", default="")
+    s = sub.add_parser("case", help="unattended cases: list | show ID [--plan] | hold ID | resume ID | "
+                                    "release ID [--only ACTION] | rehearse ALERT.json")
+    s.add_argument("action", choices=["list", "show", "hold", "resume", "release", "rehearse"])
+    s.add_argument("case", nargs="?", default="", help="a case id; rehearse: an alert JSON file")
     s.add_argument("--last", type=int, default=20, help="list: how many (default 20)")
+    s.add_argument("--plan", action="store_true", help="show: the pursuit's plan and every action's state")
+    s.add_argument("--only", default="", help="release: one action id (see show --plan)")
+    s.add_argument("--context-chars", type=int, default=48_000, help="rehearse: conversation budget per stage")
     s.set_defaults(fn=cmd_case)
     s = sub.add_parser("show", help="print a run record (state/runs or state/bench/runs) as a readable transcript")
     s.add_argument("record")
