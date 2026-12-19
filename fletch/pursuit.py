@@ -48,7 +48,7 @@ from .skills import NODE, responses
 from .tools import Registry, ToolError
 
 KEYS = {"host_field", "auto", "preserve", "order", "scope", "sources", "second_key", "max_changes",
-        "max_hosts_isolated", "max_minutes", "remind_after_hours", "recheck_minutes", "rechecks"}
+        "max_hosts_isolated", "max_minutes", "remind_after_hours", "recheck_minutes", "rechecks", "bounds"}
 REFUSALS_BEFORE_PAUSE = 2
 INDICATOR_KINDS = ("ip", "domain", "hash")
 MAX_INDICATORS = 8
@@ -81,6 +81,7 @@ class Pursue:
     remind_after_hours: float = 8
     recheck_minutes: float = 15
     rechecks: int = 2
+    bounds: dict = field(default_factory=dict)  # tool -> {argument: bound}, as a rule's auto bounds (fits())
 
 
 def parse(op, where: str, raw, temperament: str) -> tuple[Pursue | None, list[str]]:
@@ -132,6 +133,18 @@ def parse(op, where: str, raw, temperament: str) -> tuple[Pursue | None, list[st
                        "that gets the indicator>\" }}")
         else:
             p.sources.append({"tool": tool.name, "args": dict(s.get("args", {})), "value": s["value"]})
+    from .unattended import _bound_problems
+    bounds = raw.get("bounds", {})
+    for tool_name, args in bounds.items() if isinstance(bounds, dict) else [(None, None)]:
+        tool = op.tools.get(tool_name) if isinstance(tool_name, str) else None
+        if tool is None or not isinstance(args, dict):
+            out.append(f"{where}: bounds is {{ <tool> = {{ <argument> = <bound> }} }}; '{tool_name}' is not a tool")
+            continue
+        for arg, want in args.items():
+            if arg not in tool.args:
+                out.append(f"{where}: bounds.{tool_name}: {tool_name} has no argument '{arg}'")
+            out += _bound_problems(f"{where}: bounds.{tool_name}.{arg}", want)
+        p.bounds[tool_name] = dict(args)
     if level is not None and "change" not in level.allow:
         out.append(f"{where}: temperament {temperament} allows no changes, so a pursuit could never contain anything")
     return (None if out else p), out
@@ -322,7 +335,8 @@ class Pursuit:
         for kind in INDICATOR_KINDS:
             for _, quote in self.plan["quotes"]:
                 for tok in sorted(tokens(quote, kind)):
-                    if tok.lower() in targets or protected(self.op.scope, tok, self.own) \
+                    if not _indicator_shaped(tok, kind, quote) or tok.lower() in targets \
+                            or protected(self.op.scope, tok, self.own) \
                             or (self.op.scope is not None and self.op.scope.allows(tok)) \
                             or (tok, kind) in out:
                         continue  # your own assets are not indicators of the attacker
@@ -422,8 +436,11 @@ class Pursuit:
         """Ask the model for one action's arguments; checks failing go back to it with the reason, twice at most."""
         tool = self.op.tools[w["tool"]]
         roles = {arg: role for arg, role in w["roles"].items() if role != "target"}
-        cand = {arg: sorted({tok for _, q in self.plan["quotes"]
-                             for tok in tokens(q, tool.args[arg].get("kind", ""))} - {t for t in self.targets})
+        from .unattended import fits
+        bounded = dict(self.bounds(tool.name))
+        cand = {arg: sorted(tok for tok in {tok for _, q in self.plan["quotes"]
+                                            for tok in tokens(q, tool.args[arg].get("kind", ""))} - set(self.targets)
+                            if arg not in bounded or fits(tok, bounded[arg]))  # never offer what code would refuse
                 for arg in roles}
         left = self.p.max_minutes - (time.time() - self.c.opened) / 60
         changes_left = self.p.max_changes - self.changes()
@@ -487,6 +504,10 @@ class Pursuit:
         return {a.target.lower() for a in self.c.actions.values() if a.disruptive
                 and a.state in ("started", "done", "verified", "unverified", "undo_failed", "rehearsed", "queued")}
 
+    def bounds(self, tool: str) -> list[tuple[str, object]]:
+        rule = self.rule.auto.get(tool, {}) if self.rule else {}
+        return list(self.p.bounds.get(tool, {}).items()) + list(rule.items())
+
     def refuse(self, w: dict, args: dict, why: str) -> tuple[str, str]:
         self.j("action", id=_aid(), tool=w["tool"], args=args, target=w["target"], state="refused", result=why)
         self.note("pursue_check", what=f"{w['tool']} {cases._args(args)}", ok=False, why=why)
@@ -517,11 +538,10 @@ class Pursuit:
             return "paused", self.pause(f"scope: {exc}")
         if tool.risk not in self.op.levels[self.plan["temperament"]].allow:
             return self.refuse(w, args, f"temperament {self.plan['temperament']} does not allow {tool.risk}")
-        # 4. the rule's bounds on this tool, if it lists it under auto
-        bounds = self.rule.auto.get(tool.name, {}) if self.rule else {}
-        outside = [f"{k}={args.get(k)!r}" for k, want in bounds.items() if not fits(args.get(k), want)]
+        # 4. bounds: the pursue table's for this tool, and the rule's own auto bounds for it
+        outside = [f"{k}={args.get(k)!r}" for k, want in self.bounds(tool.name) if not fits(args.get(k), want)]
         if outside:
-            return self.refuse(w, args, f"outside the rule's bounds ({', '.join(outside)})")
+            return self.refuse(w, args, f"outside the operator's bounds ({', '.join(outside)})")
         # 5. provenance: every value but the target appears, whole, in a verified line
         prov = {}
         for arg, role in w["roles"].items():
@@ -716,6 +736,22 @@ class Pursuit:
             self.notify("reminder", {"hours": hours, "in_effect": [{"tool": a.tool, "args": a.args}
                                                                    for a in self.c.in_effect()],
                                      "release": f"fletch case release {self.case}"})
+
+
+def _indicator_shaped(tok: str, kind: str, quote: str) -> bool:
+    """Worth searching for as the attacker's: not code that looks like a domain ($c.GetStream, Net.Sockets.TCPClient(,
+    [text.encoding]::ASCII), and not an IPv6 address read out of '::' in code. Provenance is not loosened by this;
+    it only keeps the scope search to things an attacker uses."""
+    if kind == "ip" and ":" in tok and len([g for g in tok.split(":") if g]) < 2:
+        return False
+    if kind != "domain":
+        return True
+    for m in re.finditer(re.escape(tok), quote, re.I):
+        before = quote[m.start() - 1] if m.start() else " "
+        after = quote[m.end()] if m.end() < len(quote) else " "
+        if before not in "$[.:" and after not in "(]":
+            return True
+    return False
 
 
 def _ipish(h: str) -> bool:

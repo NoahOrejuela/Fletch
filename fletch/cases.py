@@ -210,6 +210,8 @@ def _pursuit(k: str, e: dict) -> tuple[str, str] | None:
         return "PHASE", str(e.get("phase"))
     if k == "pursue_found":
         if not e.get("host"):
+            if e.get("indicator") in ("", "none"):
+                return "FOUND", "the cited lines hold no attacker address, domain or hash to search for"
             return "FOUND", f"no other in-scope host shows {e.get('indicator')}"
         return "FOUND", (f"{e.get('host')} also shows {e.get('indicator')}: \"{_one_line(e.get('line'), 120)}\""
                          f" · {'pursued too' if e.get('pursued') else 'named, not pursued (scope = host)'}")

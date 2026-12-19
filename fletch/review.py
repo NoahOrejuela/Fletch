@@ -170,6 +170,16 @@ class Review:
         return self.gaps + [f"Path: {p}" for p in self.walk.problems]
 
 
+def quoted(bullet: str) -> list[str]:
+    """Every quoted span in a bullet, longest first. A log line quoted whole often holds double quotes of its own
+    (ScriptBlock="..."); read up to the first inner quote, it would keep only the line's start, which verifies but
+    says nothing. The longest span the record holds is the one cited."""
+    marks = [i for i, ch in enumerate(bullet) if ch == '"']
+    spans = {bullet[i + 1:j] for a, i in enumerate(marks[:40]) for j in marks[a + 1:40] if j - i > 4}
+    spans |= {next(g for g in m.groups() if g) for m in QUOTE.finditer(bullet)}
+    return sorted((s for s in spans if s.strip() and "\n" not in s), key=len, reverse=True)
+
+
 def review(report: str, skill: Skill, store: Store, task: str) -> Review:
     r = Review(verdict=read_verdict(report))
     sections = tuple(dict.fromkeys(CORE_SECTIONS + skill.report_sections))
@@ -181,7 +191,7 @@ def review(report: str, skill: Skill, store: Store, task: str) -> Review:
     lines: set[tuple[str, int, str]] = set()
     for n, bullet in enumerate(evidence_lines(report, sections), 1):
         ids = [f"E{i}" for i in REF.findall(bullet)]
-        quotes = [next(g for g in m.groups() if g) for m in QUOTE.finditer(bullet)]
+        quotes = quoted(bullet)
         if not ids:
             r.gaps.append(f"Evidence bullet {n} names no record: start it with the id, e.g. [E2]")
             continue

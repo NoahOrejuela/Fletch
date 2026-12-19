@@ -81,6 +81,9 @@ max_minutes = 30                  # from the start of the pursuit
 recheck_minutes = 15              # containment checked again this often...
 rechecks = 2                      # ...this many times: removal is not the same as staying out
 remind_after_hours = 8            # still contained after this long: the notifier is told again
+# Bounds on what a pursuit may pass to a tool, as in `auto`. Blocking one of your own addresses is a judgement for
+# a person, so the starter keeps automatic blocks to addresses outside the private ranges.
+bounds = { block_destination = { address = { not_in_cidr = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"] } }, block_source = { address = { not_in_cidr = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"] } } }
 sources = [
   { tool = "search_logs", args = { file = "srv04_telemetry.log" }, value = "pattern" },
   { tool = "search_logs", args = { file = "srv05_telemetry.log" }, value = "pattern" },
