@@ -278,5 +278,5 @@ class SmallModelTolerance(unittest.TestCase):
             r.finish_without_tools(run, [{"role": "user", "content": "t"}], "write it")
         finally:
             rmod.FINAL_GRACE = old
-        self.assertGreaterEqual(r.slowest, 0.2)
+        self.assertGreaterEqual(r.slowest, 0.15)  # Windows clocks tick in ~16 ms steps
         self.assertIn("Verdict: unknown", run.final)
