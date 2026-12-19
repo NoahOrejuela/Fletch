@@ -1,6 +1,6 @@
 ---
 name: reverse-shell-relay
-version: 1.0
+version: 1.1
 description: A shell or interpreter with a long outbound connection; GSocket (gs.thc.org), webhook.site, pastebin raw
 triggers: [gs-netcat, gs.thc.org, pastebin.com, webhook.site, "bash -i", "state=ESTABLISHED"]
 tools: [block_destination, isolate_host]
@@ -21,6 +21,7 @@ Q5  Is the destination an approved endpoint for this host in the inventory, used
     yes -> B2    no -> S1    missing -> S1
 M1  malicious: interactive remote access, likely the attacker's foothold. Name the relay and the parent process.
     Next steps: [change] block the destination; [probe] isolate the host; [read] find the entry point.
+    Respond: block_destination(host=target, address=destination), isolate_host(host=target)
 S1  suspicious: an interpreter with an outbound session from an admin context. Confirm with the admin.
 S2  suspicious: relay or paste contact from a server; find the process.
 B1  no sign of this pattern.

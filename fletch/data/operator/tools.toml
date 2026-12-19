@@ -42,6 +42,9 @@ timeout = 30
 value = { type = "string", description = "the exact value copied from the evidence" }
 
 # Example response tools. scripts/respond.py only prints what it would do: replace it with your own tooling.
+# A change a pursuit may run says how to reverse it (undo: another tool, given the arguments the two share) and how
+# to check it took effect (verify: a read tool and the pattern its output must show). `kind` on an argument says
+# what its value is (ip, cidr, host, domain, account, hash, port), so code can trace it back to the evidence.
 
 [[tool]]
 name = "block_destination"
@@ -49,9 +52,25 @@ description = "Block outbound traffic from a host to an address at the firewall.
 risk = "change"
 command = ["python", "scripts/respond.py", "block", "{host}", "{address}"]
 timeout = 30
+undo = "unblock_destination"
+settle_seconds = 5
+verify = { tool = "check_blocked", args = { host = "{host}", address = "{address}", direction = "out" }, expect = "state: blocked" }
 [tool.args]
-host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true }
-address = { type = "string", description = "IPv4 address to block", pattern = "(?:\\d{1,3}\\.){3}\\d{1,3}" }
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+address = { type = "string", description = "IPv4 address to block", pattern = "(?:\\d{1,3}\\.){3}\\d{1,3}", kind = "ip" }
+
+[[tool]]
+name = "block_source"
+description = "Block inbound traffic to a host from an address at the firewall."
+risk = "change"
+command = ["python", "scripts/respond.py", "block-in", "{host}", "{address}"]
+timeout = 30
+undo = "unblock_source"
+settle_seconds = 5
+verify = { tool = "check_blocked", args = { host = "{host}", address = "{address}", direction = "in" }, expect = "state: blocked" }
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+address = { type = "string", description = "IPv4 address to block", pattern = "(?:\\d{1,3}\\.){3}\\d{1,3}", kind = "ip" }
 
 [[tool]]
 name = "isolate_host"
@@ -60,8 +79,64 @@ risk = "probe"
 command = ["python", "scripts/respond.py", "isolate", "{host}"]
 notice_seconds = 120  # unattended: announced two minutes before it runs; `fletch case hold ID` stops it
 timeout = 30
+disruptive = true     # cuts the host off: a pursuit runs it only after evidence is preserved
+undo = "release_host"
+settle_seconds = 10
+verify = { tool = "check_isolated", args = { host = "{host}" }, expect = "state: isolated" }
 [tool.args]
-host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true }
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+
+# The undos and checks above. Undos are changes like any other; checks are read-only and offered to no skill: the
+# verify step and release run them.
+
+[[tool]]
+name = "unblock_destination"
+description = "Remove a block_destination rule."
+risk = "change"
+command = ["python", "scripts/respond.py", "unblock", "{host}", "{address}"]
+timeout = 30
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+address = { type = "string", description = "IPv4 address", pattern = "(?:\\d{1,3}\\.){3}\\d{1,3}", kind = "ip" }
+
+[[tool]]
+name = "unblock_source"
+description = "Remove a block_source rule."
+risk = "change"
+command = ["python", "scripts/respond.py", "unblock-in", "{host}", "{address}"]
+timeout = 30
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+address = { type = "string", description = "IPv4 address", pattern = "(?:\\d{1,3}\\.){3}\\d{1,3}", kind = "ip" }
+
+[[tool]]
+name = "release_host"
+description = "Reconnect a host that isolate_host cut off."
+risk = "probe"
+command = ["python", "scripts/respond.py", "release", "{host}"]
+timeout = 30
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+
+[[tool]]
+name = "check_blocked"
+description = "Whether a firewall rule blocks traffic between a host and an address (out or in)."
+risk = "read"
+command = ["python", "scripts/respond.py", "check-blocked", "{host}", "{address}", "{direction}"]
+timeout = 30
+[tool.args]
+host = { type = "string", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+address = { type = "string", pattern = "(?:\\d{1,3}\\.){3}\\d{1,3}", kind = "ip" }
+direction = { type = "string", pattern = "in|out" }
+
+[[tool]]
+name = "check_isolated"
+description = "Whether a host is isolated from the network."
+risk = "read"
+command = ["python", "scripts/respond.py", "check-isolated", "{host}"]
+timeout = 30
+[tool.args]
+host = { type = "string", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
 
 # --- Lebel: decoy services you own (http, tcp, ssh) that report every touch and autoscuttle if fingerprinted. ----
 # Profiles live in lebel/ (one *.toml per decoy, plus hive.toml: at most 4 decoys, scuttle and capture defaults).
@@ -82,6 +157,7 @@ risk = "change"
 command = ["python", "scripts/lebel.py", "start", "lebel", "--bind", "{bind}", "--log", "sample_logs/lebel.jsonl",
            "--control", "sample_logs/lebel.control", "--canary", "{canary}", "--intel", "."]
 timeout = 20
+undo = "lebel_stop"
 [tool.args]
 bind = { type = "string", description = "your interface address to listen on, e.g. 127.0.0.1 or an internal IP", pattern = "(?:\\d{1,3}\\.){3}\\d{1,3}", scope = true }
 canary = { type = "string", description = "6 to 32 letters or digits embedded in the bait, to trace stolen values", pattern = "[A-Za-z0-9]{6,32}" }

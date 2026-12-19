@@ -221,6 +221,93 @@ def flow_problems(body: str) -> list[str]:
     return out
 
 
+# What a malicious end node prescribes, for code to plan from: `Respond: block_destination(host=target,
+# address=destination), isolate_host(host=target)`. Each name on the right is a role the model fills from evidence,
+# and the role decides which kinds of value it may take.
+RESPOND = re.compile(r"^\s+Respond:\s*(.*?)\s*$")
+RESPOND_CALL = re.compile(r"([a-z][a-z0-9_]*)\s*\(([^()]*)\)")
+ROLES = {"target": ("host",), "source": ("ip", "cidr", "domain", "host"),
+         "destination": ("ip", "cidr", "domain", "host"), "account": ("account",), "hash": ("hash",)}
+
+
+def responses(body: str) -> tuple[dict[str, list[tuple[str, dict[str, str]]]], list[str]]:
+    """({end node: [(tool, {argument: role})]}, problems) from the Respond lines under end nodes."""
+    out: dict[str, list[tuple[str, dict[str, str]]]] = {}
+    problems, node = [], ""
+    for line in body.splitlines():
+        if (m := FLOW_NODE.match(line)):
+            node = m.group(1)
+            continue
+        if not (r := RESPOND.match(line)):
+            if line.strip() and not line[:1].isspace():
+                node = ""
+            continue
+        if not node:
+            problems.append("a Respond line must sit under an end node")
+            continue
+        text = r.group(1)
+        calls = list(RESPOND_CALL.finditer(text))
+        if not calls or RESPOND_CALL.sub("", text).strip(" ,"):
+            problems.append(f"{node}: Respond must be tool(argument=role, ...), separated by commas: '{text[:80]}'")
+            continue
+        for c in calls:
+            mapping = {}
+            for pair in (x.strip() for x in c.group(2).split(",") if x.strip()):
+                arg, _, role = (s.strip() for s in pair.partition("="))
+                if not arg or not role:
+                    problems.append(f"{node}: '{pair}' in {c.group(1)}(...) must be argument=role")
+                    continue
+                mapping[arg] = role
+            out.setdefault(node, []).append((c.group(1), mapping))
+    return out, problems
+
+
+def respond_problems(skills: dict[str, Skill], tools: dict) -> list[str]:
+    """A Respond line is a plan code will carry out on its own: every name in it must resolve, every argument must
+    be typed so provenance can check it, and every tool must be undoable and checkable."""
+    out = []
+    for s in skills.values():
+        at = f"skills/{s.name}"
+        plan, problems = responses(s.body)
+        out += [f"{at}: {p}" for p in problems]
+        tree = flow(s.body)
+        for node, calls in plan.items():
+            if node not in tree or tree[node] or node[0] != "M":
+                out.append(f"{at}: Respond under {node}: only malicious end nodes (M) prescribe a response")
+                continue
+            seen = set()
+            for name, mapping in calls:
+                where = f"{at}: {node} Respond {name}"
+                if name in seen:
+                    out.append(f"{where}: listed twice")
+                seen.add(name)
+                tool = tools.get(name)
+                if name not in s.tools:
+                    out.append(f"{where}: not in this skill's tools")
+                if tool is None:
+                    out.append(f"{where}: no such tool in tools.toml")
+                    continue
+                if tool.risk == "read":
+                    out.append(f"{where}: a read tool changes nothing; Respond lists changes and probes")
+                if not tool.undo or not tool.verify:
+                    out.append(f"{where}: needs undo and verify in tools.toml, so it can be checked and released")
+                kinds = tool.kinds()
+                for arg, role in mapping.items():
+                    if arg not in tool.args:
+                        out.append(f"{where}: {name} has no argument '{arg}'")
+                    elif role not in ROLES:
+                        out.append(f"{where}: '{role}' is not a role (roles: {', '.join(ROLES)})")
+                    elif arg not in kinds:
+                        out.append(f"{where}: argument '{arg}' needs a kind in tools.toml, so its value can be traced")
+                    elif kinds[arg] not in ROLES[role]:
+                        out.append(f"{where}: {arg} is a {kinds[arg]}, which a {role} cannot be "
+                                   f"(a {role} is {' or '.join(ROLES[role])})")
+                missing = sorted(a for a, spec in tool.args.items() if "default" not in spec and a not in mapping)
+                if missing:
+                    out.append(f"{where}: every required argument needs a role; missing {missing}")
+    return out
+
+
 def lint(skills: dict[str, Skill], tool_names: set[str], levels: list[str]) -> list[str]:
     out = []
     for s in skills.values():

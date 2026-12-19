@@ -213,8 +213,11 @@ def load_config(op: Operator) -> Config:
         where = f"unattended.toml: expire.{tool}"
         if tool not in op.tools:
             problems.append(f"{where}: no tool '{tool}' in tools.toml")
+            continue
+        if isinstance(spec, dict) and "undo" not in spec and op.tools[tool].undo:
+            spec["undo"] = op.tools[tool].undo  # the tool says how it is reversed; expire need not say it again
         if not isinstance(spec, dict) or not isinstance(spec.get("undo"), str) or spec["undo"] not in op.tools:
-            problems.append(f"{where}: needs undo = \"<a tool in tools.toml>\"")
+            problems.append(f"{where}: needs an undo: set `undo` on {tool} in tools.toml, or undo = \"<tool>\" here")
         elif isinstance(spec.get("after_hours", 24), bool) or not isinstance(spec.get("after_hours", 24), (int, float)) \
                 or spec.get("after_hours", 24) <= 0:
             problems.append(f"{where}: after_hours must be a number above zero")

@@ -1,10 +1,11 @@
 ---
 name: ssh-bruteforce
-version: 1.0
+version: 1.1
 description: Many failed SSH logins from one source; decide whether any succeeded
 triggers: ["Failed password", "Invalid user"]
 attack: [T1110]
 uses: [reading-attacker-content]
+tools: [block_source]
 report_sections: [Summary, Evidence, Verdict, Next steps]
 ---
 Q1  Are there several "Failed password" lines from one source address?   source: the auth log
@@ -13,6 +14,7 @@ Q2  Did that same source address ever get "Accepted"?   source: search the auth 
     yes -> M1    no -> S1    missing -> S1
 M1  malicious: brute force that succeeded. Quote the failures and the Accepted line; note any sudo after it.
     Next steps: [change] block the source; [change] reset the account's password; [read] review what the session ran.
+    Respond: block_source(host=target, address=source)
 S1  suspicious: brute force with no success. Quote the failures and the usernames tried.
     Next steps: [change] block the source if it continues; [read] check other hosts for the same source.
 B1  no brute force. Accepted logins from known keys or internal hosts are normal.

@@ -1,12 +1,20 @@
 """Scope as a code invariant: the assets a run may act on, checked before every tool call that names one.
-Fail-closed: with no scope.toml, any tool argument marked `scope = true` is refused."""
+Fail-closed: with no scope.toml, any tool argument marked `scope = true` is refused.
+
+`protect` lists assets no autonomous action may name, in the same syntax: domain controllers, DNS, the jump host,
+backup targets. Provenance proves a value was in the logs, not that it is the attacker's; an attacker who can write
+a log line can name your DNS server. self_assets() adds what Fletch itself depends on, whatever the list says."""
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import ipaddress
+import os
 import re
+import socket
 import tomllib
+from urllib.parse import urlsplit
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,18 +25,86 @@ class ScopeViolation(Exception):
     """A call named an asset outside the scope. Never retried: the run ends and a human reviews it."""
 
 
+def _hit(value: str, names: tuple[str, ...], nets: tuple) -> bool:
+    try:
+        ip = ipaddress.ip_address(str(value).strip("[]"))
+    except ValueError:
+        v = str(value).lower().rstrip(".")
+        return any(fnmatch.fnmatchcase(v, g) for g in names)
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return any(ip.version == n.version and ip in n for n in nets)
+
+
 @dataclass(frozen=True)
 class Scope:
     names: tuple[str, ...]  # host-name globs, compared case-insensitively
     nets: tuple  # ipaddress networks
+    protect_names: tuple[str, ...] = ()
+    protect_nets: tuple = ()
 
     def allows(self, value: str) -> bool:
+        return _hit(value, self.names, self.nets)
+
+    def protects(self, value: str) -> bool:
+        """Never named by an autonomous action: the operator's list, plus loopback and link-local addresses."""
         try:
-            ip = ipaddress.ip_address(value)
+            ip = ipaddress.ip_address(str(value).strip("[]"))
+            if ip.is_loopback or ip.is_link_local or ip.is_unspecified or \
+                    (ip.version == 6 and ip.ipv4_mapped is not None and ip.ipv4_mapped.is_loopback):
+                return True
         except ValueError:
-            v = value.lower()
-            return any(fnmatch.fnmatchcase(v, g) for g in self.names)
-        return any(ip in n for n in self.nets)
+            pass
+        return _hit(value, self.protect_names, self.protect_nets)
+
+
+def _entries(path: Path, key: str, values) -> tuple[list[str], list]:
+    names, nets = [], []
+    for entry in values:
+        entry = str(entry).strip()
+        try:
+            nets.append(ipaddress.ip_network(entry, strict=False))
+            continue
+        except ValueError:
+            pass
+        if not NAME_GLOB.fullmatch(entry) or not entry.strip("*?."):
+            raise ValueError(f"{path}: {key} '{entry}' is neither a network nor a host-name pattern (a bare '*' is refused)")
+        names.append(entry.lower())
+    return names, nets
+
+
+def self_assets(env=None, extra=()) -> frozenset[str]:
+    """What Fletch itself depends on, so no autonomous action may cut it off: this host (its names and addresses),
+    the model and verifier servers, and any extra names the caller adds (decoy binds, the notifier's host).
+    Resolved once, by the caller, at the start of a pursuit: a DNS change midway cannot move a server off the list."""
+    env = os.environ if env is None else env
+    out: set[str] = set()
+
+    def add(name: str) -> None:
+        name = str(name).strip().strip("[]").lower().rstrip(".")
+        if not name:
+            return
+        out.add(name)
+        try:
+            ipaddress.ip_address(name)
+            return
+        except ValueError:
+            out.add(name.split(".")[0])
+        try:
+            for info in socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP):
+                out.add(str(info[4][0]).split("%")[0])
+        except (OSError, UnicodeError):
+            pass
+
+    for n in {socket.gethostname(), socket.getfqdn()}:
+        add(n)
+    for var in ("FLETCH_BASE_URL", "FLETCH_VERIFY_BASE_URL", "FLETCH_REPORT_BASE_URL", "FLETCH_REFLECT_BASE_URL"):
+        if env.get(var):
+            with contextlib.suppress(ValueError):
+                add(urlsplit(env[var]).hostname or "")
+    for e in extra:
+        add(e)
+    return frozenset(out)
 
 
 def load_scope(path: str | Path) -> Scope | None:
@@ -37,18 +113,21 @@ def load_scope(path: str | Path) -> Scope | None:
         return None
     with open(path, "rb") as f:
         data = tomllib.load(f)
-    unknown = set(data) - {"assets"}
+    unknown = set(data) - {"assets", "protect"}
     if unknown:
         raise ValueError(f"{path}: unknown keys {sorted(unknown)}")
-    names, nets = [], []
-    for entry in data.get("assets", []):
-        entry = str(entry).strip()
-        try:
-            nets.append(ipaddress.ip_network(entry, strict=False))
-            continue
-        except ValueError:
-            pass
-        if not NAME_GLOB.fullmatch(entry) or not entry.strip("*?."):
-            raise ValueError(f"{path}: '{entry}' is neither a network nor a host-name pattern (a bare '*' is refused)")
-        names.append(entry.lower())
-    return Scope(tuple(names), tuple(nets))
+    names, nets = _entries(path, "asset", data.get("assets", []))
+    pnames, pnets = _entries(path, "protect", data.get("protect", []))
+    return Scope(tuple(names), tuple(nets), tuple(pnames), tuple(pnets))
+
+
+def protected(scope: Scope | None, value: str, own: frozenset[str] = frozenset()) -> str:
+    """Why an autonomous action may not name this value, or '' if it may. `own` is self_assets()."""
+    v = str(value).strip().strip("[]").lower().rstrip(".")
+    if scope is not None and scope.protects(v):
+        return "it is protected (scope.toml protect, or a loopback or link-local address)"
+    if scope is None and Scope((), ()).protects(v):
+        return "it is a loopback or link-local address"
+    if v in own or v.split(".")[0] in own:
+        return "Fletch itself depends on it (this host, a model server, a decoy or the notifier)"
+    return ""
