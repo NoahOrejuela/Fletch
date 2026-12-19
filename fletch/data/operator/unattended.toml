@@ -21,10 +21,11 @@ lebel_alerts = true               # a decoy line with canary_seen, intel or cros
 # sink = "notify"                 # a tools.toml tool with one string argument `result`, given a small JSON file
 # notify = ["notice", "result"]   # when the sink runs: notice (an action announced), held, queued, result
 
-# An autonomous change expires: when `auto` runs the tool on the left, its undo runs after the given time, with the
-# arguments the undo tool shares with the change. A failed undo is retried every 10 minutes until it works.
+# An autonomous change expires: when `auto` runs the tool on the left, its undo (the tool's own `undo` in
+# tools.toml, unless `undo` here names another) runs after the given time, with the arguments the undo tool shares
+# with the change. A failed undo is retried every 10 minutes until it works.
 [expire]
-lebel_deploy = { undo = "lebel_stop", after_hours = 24 }
+lebel_deploy = { after_hours = 24 }
 
 # Rules are tried in order; the first whose every `match` field fits wins. Fields are dotted paths into the alert
 # (rule.level, agent.name). A value matches exactly (ignoring case); a list matches any of its values; a range such as

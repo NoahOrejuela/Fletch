@@ -293,6 +293,29 @@ the operator's, written per rule in `unattended.toml`, and nowhere else.
   `fletch run` is already watching.
 - **Not adopted:** a second, model-written narrative. It would be the one part of the log nobody could check.
 
+## Pursuit foundation (0.12)
+
+The pieces a confident malicious verdict will need before anything acts on it on its own. Nothing here acts.
+
+- **Arguments by kind.** A tool argument may carry a `kind`. `provenance.find(value, kind, quotes)` passes a value
+  only when it appears as a whole token of that kind in a verified quote, after normalising both sides: addresses
+  through `ipaddress` (IPv4-mapped IPv6 to v4, leading zeros refused, not read as octal), domains lowercased,
+  trailing dot dropped and IDNA-encoded, so a look-alike compares as itself; a short host name matches an FQDN's
+  first label; a CIDR must sit inside one found in the quote. Accounts come only from the shapes logs give them
+  (`user=`, `for`, `Account Name:`), not from any word. `10.0.0.5` is not in `10.0.0.50`; `evil.com` is not in
+  `notevil.com`.
+- **Tools that can be checked and undone.** `undo`, `verify` (a read tool with arguments filled from the call and an
+  `expect` or `expect_absent` pattern), `settle_seconds` and `disruptive` on change and probe tools. `load_tools`
+  cross-checks them: the undo exists, is not read, is not the tool itself, and takes no argument the tool does not
+  have; the verify tool exists, is read, and gets exactly its own arguments. The starter tools gain unblock, release
+  and check commands, and the example script keeps state so its checks answer as real ones would.
+- **Responses in the skill.** `Respond:` under an M node names tools and maps their arguments to roles. Lint refuses
+  a line that could not be carried out (see the README). The three shipped relay and brute-force skills carry one.
+- **Protected assets.** `protect` in scope.toml, with the scope syntax; loopback, link-local, unspecified addresses,
+  and Fletch's own host names, addresses and model servers (`self_assets`) are always protected, so a response cannot
+  cut Fletch off from its model.
+- **Expiry from the tool.** An `[expire]` entry without `undo` takes the tool's own.
+
 ## Roadmap
 
 | PR | Contents |
@@ -302,7 +325,8 @@ the operator's, written per rule in `unattended.toml`, and nowhere else.
 | 0.3 | Bench: 16 scenarios with routing expectations, staged and static modes, the metrics above. Skills added for them: ssh-bruteforce, ransomware-llm, aspx-webshell, reverse-shell-relay. `<think>` stripping for Qwen3-style models. |
 | 4 | More skills (credential dumping, implants, tunnels, miners, supply chain, cloud) as decision flows, with a malicious case and benign twin each. Chained-incident scenarios; the free-swap comparison mode. |
 | 5 | Beacon. Per-skill deterministic validators (a check script a skill ships, run on recorded evidence). |
-| 0.11 (this) | Case log: every unattended audit line carries its case; `fletch follow` (live, chain-checked), `fletch case list/show/hold/resume`; facts from code, model words only as INTENT; `notice_seconds` announce-then-act with hold; notifier runs for notices and holds. |
+| 0.11 | Case log: every unattended audit line carries its case; `fletch follow` (live, chain-checked), `fletch case list/show/hold/resume`; facts from code, model words only as INTENT; `notice_seconds` announce-then-act with hold; notifier runs for notices and holds. |
+| 0.12 (this) | Pursuit foundation: argument kinds and provenance, undo/verify/settle/disruptive on tools with cross-checks, `Respond:` lines and their lint, `protect` and self-protection in scope, starter undo and check tools, `[expire]` defaults to the tool's undo. |
 | 0.10 | Unattended mode: `fletch watch` and `fletch queue`, rule-granted mid-run autonomy bounded per argument, budgets, expiry with retried undo, kill switch, crash-safe claims, a lock for every OS, decoy hits as alerts, a notifier tool, heartbeat and `doctor` checks. |
 | 0.9 | Decision-path check: the report's `Path:` walked through the skill's tree by code; high confidence requires it; tree lint; `path_rate` in bench. The base for unattended mode, where actions key on high confidence. |
 | 0.8 | Error tolerance: `fletch doctor`; model-server checks before run, bench, improve and report build (reachable, API key, model present with near-match suggestions, real context window for Ollama, vLLM and llama.cpp); near-match suggestions for commands and options; operator folder found from subfolders; `--debug`; Lebel names a free port. |
@@ -312,5 +336,6 @@ the operator's, written per rule in `unattended.toml`, and nowhere else.
 | next | Per-framework skills from each framework's source-code signals (home folders, config keys, process trees), with bench scenarios built from the project's test captures and benign data. |
 | 0.4 | Improver: reflective, itemized edits to skill notes, gated on training scenarios, held-out test split, rejected-edit buffer, leak checks, revert. |
 | 7 | Plugins and skill packs from GitHub, MCP over stdio. Optional OS sandbox per tool (bubblewrap). |
-| next | Pursuit of high-confidence malicious verdicts (scope, preserve, contain, verify), narrated in the case log; escalation and a vetted tool catalog for confident suspicious verdicts. |
+| 0.13–0.15 | Pursuit of high-confidence malicious verdicts: a journal with recovery and `case release` (0.13); the engine, scope, preserve, contain, verify, with a second-key model, narrated in the case log (0.14); rehearsal, a bench scenario and docs (0.15). |
+| next | Escalation and a vetted tool catalog for confident suspicious verdicts. |
 | later | Model tier per stage (a small model for triage, a larger one for procedures); resume a run from its last handoff; fenced-JSON text tool protocol; `doctor`. |

@@ -10,3 +10,7 @@ venv/
 .env
 .idea/
 .vscode/
+
+# the example response tools remember what they "did" here
+fletch/data/operator/scripts/.respond-state.json
+.respond-state.json

@@ -19,26 +19,7 @@ READ = call("read_log", file="wks07_revshell.log")
 BLOCK = call("block_destination", 1, host="wks07", address="203.0.113.66")
 BLOCK_INTERNAL = call("block_destination", 2, host="wks07", address="10.1.2.3")
 ISOLATE = call("isolate_host", 3, host="wks07")
-UNBLOCK_TOOL = '''
-[[tool]]
-name = "unblock_destination"
-description = "Undo block_destination."
-risk = "change"
-command = ["python", "scripts/respond.py", "unblock", "{host}", "{address}"]
-[tool.args]
-host = { type = "string", pattern = "[A-Za-z0-9.\\\\-]+", scope = true }
-address = { type = "string", pattern = "(?:\\\\d{1,3}\\\\.){3}\\\\d{1,3}" }
-'''
-FAILING_TOOL = '''
-[[tool]]
-name = "unblock_destination"
-description = "An undo that fails."
-risk = "change"
-command = ["python", "scripts/fail.py", "{host}", "{address}"]
-[tool.args]
-host = { type = "string", pattern = "[A-Za-z0-9.\\\\-]+", scope = true }
-address = { type = "string", pattern = "(?:\\\\d{1,3}\\\\.){3}\\\\d{1,3}" }
-'''
+UNBLOCK_TOOL = ""  # the starter ships unblock_destination, the undo of block_destination
 RULE = '''
 [[rule]]
 name = "shell"
@@ -235,7 +216,9 @@ class Expiry(Unattended):
     def test_a_failing_undo_is_retried_and_doctor_says_so(self):
         self.configure(top='[expire]\nblock_destination = { undo = "unblock_destination", after_hours = 2 }\n',
                        tools_extra="", auto='"block_destination"')
-        tools_toml = (self.root / "tools.toml").read_text().replace(UNBLOCK_TOOL, FAILING_TOOL)
+        tools_toml = (self.root / "tools.toml").read_text().replace(
+            'command = ["python", "scripts/respond.py", "unblock", "{host}", "{address}"]',
+            'command = ["python", "scripts/fail.py", "{host}", "{address}"]')
         (self.root / "tools.toml").write_text(tools_toml)
         (self.root / "scripts" / "fail.py").write_text("import sys\nprint('firewall said no')\nsys.exit(1)\n")
         self.scripts = [[tools(READ), tools(BLOCK), report()]]

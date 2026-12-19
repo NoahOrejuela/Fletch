@@ -17,9 +17,9 @@ A skill-based harness for **defensive security work on self-hosted models** (GLM
 behind an OpenAI-compatible server), built around a quiver of skills: each skill is one folder holding one
 procedure, and a small core decides which skills a run may draw and enforces every boundary in code.
 
-Standard-library Python 3.11+, no dependencies. Status: **0.11.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
+Standard-library Python 3.11+, no dependencies. Status: **0.12.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
 code, a bench, an improver, an incident report builder with framework fingerprinting, and Lebel decoys with forensic
-telemetry. Beacon, plugins and unattended mode come in later releases (see [DESIGN.md](DESIGN.md)).
+telemetry. Beacon, plugins and pursuit of confident verdicts come in later releases (see [DESIGN.md](DESIGN.md)).
 
 **Early software.** It is built to be tried, poked and broken: expect rough edges, and open an issue with the output of
 `fletch doctor` when something misbehaves. The design is in [DESIGN.md](DESIGN.md).
@@ -374,9 +374,9 @@ indicators, skill versions, ATT&CK ids) are written to `state/runs/`, readable o
 | `operator/core.md` | Rules every stage carries: role, evidence rules, verdicts, report format. |
 | `operator/skills/<name>/SKILL.md` | One skill: frontmatter (`name`, `description`, `kind`, `triggers`, `tools`, `min_temperament`, `fallback`, `uses`, `report_sections`, `version`, `min_evidence`, `attack`) and the procedure. |
 | `operator/skills/<name>/notes.md` | Optional short rules appended to that skill. |
-| `operator/tools.toml` | The only tools a run can call: fixed commands, no shell, `read` / `change` / `probe` risk, `base = true` for evidence tools offered in every stage. |
+| `operator/tools.toml` | The only tools a run can call: fixed commands, no shell, `read` / `change` / `probe` risk, `base = true` for evidence tools offered in every stage. A change tool can name its `undo`, a read tool that checks it worked (`verify`), how long to wait before checking (`settle_seconds`), and whether it is `disruptive`; arguments can carry a `kind` (ip, cidr, host, domain, account, hash, port). |
 | `operator/temperament.toml` | Levels, lowest first: allowed risk classes, approval (`auto`, `ask`, `deny`), step, time and stage limits, stance, `review_below`. |
-| `operator/scope.toml` | The assets a run may act on (host patterns, networks). Without it, every scope-checked argument is refused. |
+| `operator/scope.toml` | The assets a run may act on (host patterns, networks). Without it, every scope-checked argument is refused. `protect` lists assets no response may ever touch (domain controllers, the model server); loopback, link-local and Fletch's own host and model servers are always protected. |
 | `operator/unattended.toml` | Unattended mode: rules that route alerts to runs, the tools each rule may run on its own and their bounds, budgets, expiries, the notifier. |
 
 The starter folder ships a `triage` router, `fruitshell` (a decision flow),
@@ -406,6 +406,18 @@ Frontmatter is a strict subset of YAML: one `key: value` per line, values a scal
 anything with punctuation. Anything else is refused. `name` and `description` follow Anthropic's SKILL.md format,
 so the folder stays readable elsewhere. A skill never defines tools; it names operator tools, and the temperament
 still decides whether they exist.
+
+A malicious end node can prescribe its response under the node, by role rather than by value:
+
+```
+M1  malicious: a relay to a third party ...
+    Respond: block_destination(host=target, address=destination), isolate_host(host=target)
+```
+
+Roles are `target`, `source`, `destination`, `account` and `hash`. Lint checks that each tool is in the skill's
+`tools`, is a change or probe with an `undo` and a `verify`, and that every required argument is mapped to a role
+whose kind fits the argument's `kind`. Nothing acts on these lines yet; they are what pursuit (0.14) will carry out,
+and only with values found in verified evidence.
 
 ## Responsible use
 

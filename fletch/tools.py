@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Callable
 
 from .policy import RISKS, Temperament
+from .provenance import KINDS
 from .scope import Scope, ScopeViolation
 
 PYTHON = frozenset({"python", "python3", "py"})  # always run as the interpreter running Fletch (sys.executable)
@@ -43,6 +44,24 @@ class Tool:
     base: bool = False  # offered in every stage (evidence reading), not only by the skills that list it
     env: tuple[str, ...] = ()  # names of environment variables passed through (secrets go here, never in args)
     notice: float = 0  # unattended: seconds an autonomous call is announced before it runs, so a person can hold it
+    undo: str = ""  # the tool that reverses this one, given the arguments the two share
+    verify: dict | None = None  # {tool, args, expect | expect_absent}: a read tool whose output shows this took effect
+    settle: float = 0  # seconds to wait after this runs before its verify check means anything
+    disruptive: bool = False  # cuts a host or account off (isolation, disabling): runs only after evidence is preserved
+
+    def kinds(self) -> dict[str, str]:
+        """Argument -> kind (ip, host, ...) for the arguments that declare one."""
+        return {a: spec["kind"] for a, spec in self.args.items() if spec.get("kind")}
+
+    def verify_call(self, given: dict) -> tuple[str, dict, str, bool]:
+        """(read tool, its arguments, pattern, absent) checking that a call with these arguments took effect.
+        `absent` flips the check: the pattern must not appear (an undo is checked that way)."""
+        if not self.verify:
+            raise ToolError(f"{self.name} has no verify check")
+        args = {k: PLACEHOLDER.sub(lambda m: str(given.get(m.group(1), "")), str(v)) if isinstance(v, str) else v
+                for k, v in self.verify.get("args", {}).items()}
+        absent = "expect_absent" in self.verify
+        return self.verify["tool"], args, self.verify["expect_absent" if absent else "expect"], absent
 
     def schema(self) -> dict:
         props, required = {}, []
@@ -106,7 +125,8 @@ def parse_tool(raw: dict, allowed: frozenset[str], base: Path) -> Tool:
     where = f"tools.toml tool '{name}'"
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", str(name)):
         raise ConfigError(f"{where}: name must be lowercase letters, digits and '_'")
-    unknown = set(raw) - {"name", "description", "risk", "command", "args", "timeout", "base", "env", "notice_seconds"}
+    unknown = set(raw) - {"name", "description", "risk", "command", "args", "timeout", "base", "env", "notice_seconds",
+                          "undo", "verify", "settle_seconds", "disruptive"}
     if unknown:
         raise ConfigError(f"{where}: unknown keys {sorted(unknown)}")
     if raw.get("risk") not in RISKS:
@@ -116,6 +136,28 @@ def parse_tool(raw: dict, allowed: frozenset[str], base: Path) -> Tool:
         raise ConfigError(f"{where}: notice_seconds must be a number from 0 to 3600")
     if notice and raw["risk"] == "read":
         raise ConfigError(f"{where}: a read tool is never announced; notice_seconds is for changes and probes")
+    for key in ("undo", "verify", "settle_seconds", "disruptive"):
+        if key in raw and raw["risk"] == "read":
+            raise ConfigError(f"{where}: {key} is for changes and probes; a read tool changes nothing")
+    undo = raw.get("undo", "")
+    if not isinstance(undo, str) or (undo and not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", undo)):
+        raise ConfigError(f"{where}: undo must name a tool")
+    settle = raw.get("settle_seconds", 0)
+    if isinstance(settle, bool) or not isinstance(settle, (int, float)) or not 0 <= settle <= 3600:
+        raise ConfigError(f"{where}: settle_seconds must be a number from 0 to 3600")
+    if not isinstance(raw.get("disruptive", False), bool):
+        raise ConfigError(f"{where}: disruptive must be true or false")
+    verify = raw.get("verify")
+    if verify is not None:
+        if not isinstance(verify, dict) or set(verify) - {"tool", "args", "expect", "expect_absent"} \
+                or not isinstance(verify.get("tool"), str) or ("expect" in verify) == ("expect_absent" in verify) \
+                or not isinstance(verify.get("args", {}), dict):
+            raise ConfigError(f"{where}: verify is {{ tool = \"<read tool>\", args = {{...}}, expect = \"<regex>\" }} "
+                              "(or expect_absent)")
+        try:
+            re.compile(verify.get("expect", verify.get("expect_absent", "")))
+        except re.error as exc:
+            raise ConfigError(f"{where}: verify pattern: {exc}") from None
     cmd = raw.get("command")
     if not isinstance(cmd, list) or not cmd or not all(isinstance(c, str) for c in cmd):
         raise ConfigError(f"{where}: command must be a list of strings")
@@ -125,8 +167,11 @@ def parse_tool(raw: dict, allowed: frozenset[str], base: Path) -> Tool:
             raise ConfigError(f"{where}: argument '{a}' type must be string or integer")
         if spec.get("scope") and spec["type"] != "string":
             raise ConfigError(f"{where}: only a string argument can be scope-checked")
-        if set(spec) - {"type", "description", "pattern", "default", "min", "max", "scope"}:
+        if set(spec) - {"type", "description", "pattern", "default", "min", "max", "scope", "kind"}:
             raise ConfigError(f"{where}: argument '{a}' has unknown keys")
+        if "kind" in spec and (spec["kind"] not in KINDS or (spec["kind"] != "port" and spec["type"] != "string")):
+            raise ConfigError(f"{where}: argument '{a}' kind must be one of {list(KINDS)} (port may be an integer; "
+                              "the others are strings)")
     used = {m for part in cmd for m in PLACEHOLDER.findall(part)}
     if used - set(args):
         raise ConfigError(f"{where}: placeholders without an argument: {sorted(used - set(args))}")
@@ -145,7 +190,7 @@ def parse_tool(raw: dict, allowed: frozenset[str], base: Path) -> Tool:
         raise ConfigError(f"{where}: built-in utilities are read-only; risk must be 'read'")
     return Tool(name, str(raw.get("description", "")), raw["risk"], tuple(cmd), dict(args),
                 float(raw.get("timeout", DEFAULT_TIMEOUT)), bool(raw.get("base", False)), tuple(raw.get("env", ())),
-                float(notice))
+                float(notice), undo, dict(verify) if verify else None, float(settle), bool(raw.get("disruptive", False)))
 
 
 def load_tools(path: str | Path) -> dict[str, Tool]:
@@ -159,6 +204,42 @@ def load_tools(path: str | Path) -> dict[str, Tool]:
         if t.name in out:
             raise ConfigError(f"tools.toml: '{t.name}' is defined twice")
         out[t.name] = t
+    problems = links(out)
+    if problems:
+        raise ConfigError("\n".join(problems))
+    return out
+
+
+def _required(tool: Tool) -> set[str]:
+    return {a for a, spec in tool.args.items() if "default" not in spec}
+
+
+def links(tools: dict[str, Tool]) -> list[str]:
+    """undo and verify name other tools: each must exist and be able to take what it is given."""
+    out = []
+    for t in tools.values():
+        where = f"tools.toml tool '{t.name}'"
+        if t.undo:
+            u = tools.get(t.undo)
+            if u is None:
+                out.append(f"{where}: undo '{t.undo}' is not a tool")
+            elif u.risk == "read" or u.name == t.name:
+                out.append(f"{where}: undo '{t.undo}' must be another change or probe tool")
+            elif _required(u) - set(t.args):
+                out.append(f"{where}: undo '{t.undo}' needs {sorted(_required(u) - set(t.args))}, which {t.name} "
+                           "does not take")
+        if t.verify:
+            v = tools.get(t.verify["tool"])
+            given = t.verify.get("args", {})
+            used = {m for x in given.values() if isinstance(x, str) for m in PLACEHOLDER.findall(x)}
+            if v is None:
+                out.append(f"{where}: verify tool '{t.verify['tool']}' is not a tool")
+            elif v.risk != "read":
+                out.append(f"{where}: verify tool '{v.name}' must be read-only")
+            elif set(given) - set(v.args) or _required(v) - set(given):
+                out.append(f"{where}: verify arguments must match what '{v.name}' takes ({sorted(v.args)})")
+            if used - set(t.args):
+                out.append(f"{where}: verify uses {sorted(used - set(t.args))}, which {t.name} does not take")
     return out
 
 
