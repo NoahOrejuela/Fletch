@@ -20,6 +20,7 @@ from .audit import Audit
 from .evidence import IOC, Store
 from .model import ModelError, Reply
 from .policy import Quiver
+from .pursuit import PROBLEM_TOOL
 from .review import Review, agreement, confidence, gaps_note, review, second_opinion
 from .scope import ScopeViolation
 from .skills import Skill, render
@@ -127,6 +128,7 @@ class Runner:
         self.last_dropped: list[dict] = []  # the last accepted handoff's quotes that did not check out
         self.verifier = verifier  # a second model for the independent verdict, or None
         self.case = ""  # unattended runs: every audit line carries it, so `fletch follow` can narrate the case
+        self.on_problem = lambda text: None  # unattended: the operator's notifier, for report_problem
         self.temperament = registry.temperament
         self.steps_left = 0
         registry.on_call = lambda rec: self.log("tool", **rec)
@@ -287,7 +289,8 @@ class Runner:
         stage = Stage(skill.name)
         run.stages.append(stage)
         visible = frozenset((self.registry.base() | set(skill.tools)) & self.quiver.ceiling)
-        tools = self.registry.schemas(visible) + ([HANDOFF] if self.can_hand_off(run) else [])
+        tools = self.registry.schemas(visible) + ([HANDOFF] if self.can_hand_off(run) else []) \
+            + ([PROBLEM_TOOL] if self.case else [])  # nobody is at the terminal: a way to say what is wrong
         messages = [{"role": "system", "content": self.system(skill, run)}, {"role": "user", "content": self.user(run)}]
         self.log("stage", skill=skill.name, version=skill.version, number=len(run.stages), tools=sorted(visible))
         fails, shown_cap = 0, max(2000, self.budget // 6)
@@ -329,6 +332,14 @@ class Runner:
                     messages.append({"role": "tool", "tool_call_id": c.id, "content":
                                      f"[not run: at most {MAX_CALLS_PER_TURN} calls per turn. Call it again.]"})
                     continue
+                if c.name == "report_problem" and self.case:
+                    text = str((c.args or {}).get("problem", c.raw))[:500]
+                    stage.events.append({"kind": "problem", "text": text})
+                    self.log("problem", text=text, by="model")
+                    self.on_problem(text)
+                    messages.append({"role": "tool", "tool_call_id": c.id,
+                                     "content": "[noted for the operator] Carry on with what you can."})
+                    continue
                 if c.name == "handoff":  # checked even when not offered, so the model hears why
                     nxt, err, kept = self.check_handoff(c.args, run, stage, skill)
                     if nxt:
@@ -347,7 +358,8 @@ class Runner:
                     run.refused_handoffs += 1
                     fails += 1
                     stage.events.append({"kind": "refused", "text": err, "args": c.args if c.args is not None else c.raw[:2000]})
-                    self.log("handoff_refused", source=skill.name, to=(c.args or {}).get("next_skill"), why=err)
+                    self.log("handoff_refused", source=skill.name, to=(c.args or {}).get("next_skill"), why=err,
+                             cite=str((c.args or {}).get("cite", ""))[:300])
                     messages.append({"role": "tool", "tool_call_id": c.id, "content": f"[refused] {err}"})
                     continue
                 stage.events.append({"kind": "call", "name": c.name, "args": c.args})

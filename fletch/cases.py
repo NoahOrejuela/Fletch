@@ -141,13 +141,15 @@ def narrate(e: dict) -> tuple[str, str] | None:
     if k == "tool":
         status, approval = e.get("status"), e.get("approval")
         name = f"{e.get('tool')} {_args(e.get('args'))}".strip()
-        if status == "queued":
-            return None  # unattended_queued says it once, with the queue id
+        if status == "queued" or e.get("approval_by") == "pursuit-check":
+            return None  # unattended_queued says it once, with the queue id; a VERIFY line says what a check showed
         if e.get("risk") == "read":
             return ("READ", name) if status == "ok" else ("READ", f"{name} · {status}")
         who = {"rule": "on its own (rule)", "auto": "temperament allows", "ask": "a person approved"}.get(approval, approval)
         if e.get("approval_by") == "expiry":
             who = "expiry undo"
+        elif e.get("approval_by") == "pursuit":
+            who = "pursuit"
         elif e.get("approval_by"):
             who = f"approved by {e['approval_by']}"
         if status == "dry_run":
@@ -185,10 +187,74 @@ def narrate(e: dict) -> tuple[str, str] | None:
         return "FAILED", _one_line(e.get("error"), 200)
     if k == "unattended_expired":
         return "UNDO", f"{e.get('tool')} after {e.get('after')} · {'ok' if e.get('ok') else 'FAILED, retried in 10 min'}"
+    if k.startswith("pursue_") or k in ("problem", "case_attach"):
+        return _pursuit(k, e)
     if k in ("case_hold", "case_resume"):
         return ("HOLD" if k == "case_hold" else "RESUME"), f"by {e.get('by')}"
     if k.startswith("queue_"):
         return "DECIDED", f"{e.get('tool')} {_args(e.get('args'))} · {k[6:]} by {e.get('by')}"
+    return None
+
+
+def _pursuit(k: str, e: dict) -> tuple[str, str] | None:
+    """Pursuit lines. Each states what code did or decided; the second key's answer is that model's, and says so."""
+    case = e.get("case", "")
+    if k == "pursue_open":
+        how = "rehearsal: checked, nothing run" if e.get("rehearsal") else \
+            ("on its own" if e.get("auto") else "planned and checked, each action queued for a person")
+        return "PURSUE", (f"{e.get('host')} · {e.get('skill')} {e.get('end')} prescribes {', '.join(e.get('actions') or [])}"
+                          f" · {how} · second key {e.get('second_key')}")
+    if k == "pursue_skipped":
+        return "SKIPPED", f"no pursuit: {_one_line(e.get('why'), 200)}"
+    if k == "pursue_phase":
+        return "PHASE", str(e.get("phase"))
+    if k == "pursue_found":
+        if not e.get("host"):
+            if e.get("indicator") in ("", "none"):
+                return "FOUND", "the cited lines hold no attacker address, domain or hash to search for"
+            return "FOUND", f"no other in-scope host shows {e.get('indicator')}"
+        return "FOUND", (f"{e.get('host')} also shows {e.get('indicator')}: \"{_one_line(e.get('line'), 120)}\""
+                         f" · {'pursued too' if e.get('pursued') else 'named, not pursued (scope = host)'}")
+    if k == "pursue_preserved":
+        return "PRESERVE", f"{e.get('tool')} on {e.get('host')} · sha256 {e.get('sha256')} · {e.get('file')}"
+    if k == "pursue_check":
+        return "CHECK", f"{e.get('what')} · " + ("passed: " if e.get("ok") else "refused: ") + _one_line(e.get("why"), 160)
+    if k == "pursue_key":
+        return "KEY", (f"{e.get('tool')} {_args(e.get('args'))} · second key ({e.get('model')}) says "
+                       + ("APPROVE" if e.get("ok") else f"REFUSE: {_one_line(e.get('why'), 140)}"))
+    if k == "pursue_action":
+        return ("ACTION", f"{e.get('tool')} {_args(e.get('args'))} · rehearsal, not run") \
+            if e.get("status") == "rehearsed" else None  # a run action's RESULT line comes from the tool record
+    if k == "pursue_verify":
+        if e.get("tool") == "recheck":
+            return "VERIFY", f"recheck {int(e.get('recheck', 0)) + 1}: every change still in effect, no new activity"
+        return "VERIFY", (f"{e.get('tool')} {_args(e.get('args'))} · " + ("in effect" if e.get("ok") else "NOT in effect")
+                          + (" · after a stop" if e.get("recovered") else ""))
+    if k == "pursue_paused":
+        return "PAUSED", f"{_one_line(e.get('why'), 200)} · fletch case resume {case} | fletch case release {case}"
+    if k == "pursue_contained":
+        if e.get("rehearsal"):
+            return "REHEARSED", f"{e.get('actions')} action(s) would run on {', '.join(e.get('targets') or [])}"
+        if e.get("queued"):
+            return "QUEUED", f"{e.get('actions')} action(s) waiting for a person · fletch queue list"
+        return "CONTAINED", (f"{e.get('actions')} action(s) on {', '.join(e.get('targets') or [])}, each verified · "
+                             f"containment is not removal · fletch case release {case} when it is clean")
+    if k == "pursue_undo":
+        return "RELEASE", f"{e.get('tool')} {_args(e.get('args'))} (undoing {e.get('after')}) · " + \
+            ("undone, checked" if e.get("ok") else "FAILED")
+    if k == "pursue_released":
+        return "RELEASED", f"by {e.get('by')} · {e.get('left')} change(s) still in effect"
+    if k == "pursue_returned":
+        return "RETURNED", "; ".join(e.get("problems") or [])[:220] + " · paused"
+    if k == "pursue_reminder":
+        return "REMIND", (f"still contained after {e.get('hours'):g} h, {e.get('actions')} change(s) in effect · "
+                          f"fletch case release {case}")
+    if k == "pursue_resumed":
+        return "RESUME", f"pursuit resumed by {e.get('by')}"
+    if k == "problem":
+        return "PROBLEM", f"{_one_line(e.get('text'), 200)} ({'the model' if e.get('by') == 'model' else 'code'})"
+    if k == "case_attach":
+        return "ATTACH", f"alert {e.get('alert')} on {e.get('host')} joined this case"
     return None
 
 

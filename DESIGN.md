@@ -316,6 +316,37 @@ The pieces a confident malicious verdict will need before anything acts on it on
   cut Fletch off from its model.
 - **Expiry from the tool.** An `[expire]` entry without `undo` takes the tool's own.
 
+## Pursuit (0.13)
+
+A malicious verdict at high confidence is carried out on its own: scope, preserve, contain, verify (pursuit.py). The
+model's part is narrow on purpose: it fills in the arguments of the actions the skill prescribes, from the evidence it
+is shown. Everything else, what may happen, in what order, whether it worked, is code.
+
+- **The gate.** Six conditions (README). The second key must be a different model by name; nothing requires a
+  different server, since a small deployment may serve both from one llama.cpp router. `fletch doctor` says when the
+  two names are the same, and the gate then skips with that reason.
+- **One pipeline per action.** STOP and holds; planned and not already done; registry checks; the rule's bounds;
+  provenance; protected assets; caps and drift (the operator's files unchanged since the plan); the second key; the
+  intent journaled and synced; the notice; the run; the verify check after `settle_seconds`. A check the model can
+  fix (a value not in the evidence, outside the bounds) goes back to it with the reason, three tries at most; one it
+  cannot (a cap, STOP, two refusals, a failed action or check) pauses the case.
+- **The journal is the state.** `state/cases/ID.journal.jsonl`, appended and synced before each step it records;
+  the case's state is worked out by replaying it, so a crash at any point leaves a record of what may already have
+  happened. A started action with no result is verified on recovery, never run again. Pursuit lines also go to the
+  audit log, so `fletch follow` narrates them like everything else.
+- **What the readings changed.** From *Containing Rogue AI Swarms with Defender Agents* (keworr/containing-rogue-ai-
+  swarms): defenders with root broke the very measurement that said they had won in 14 to 34% of trials, and weaker
+  defenders removed attackers only to lose the machine again. So success is read only from read-only checks run by
+  code, and the model is never told what they look for; containment is checked again later, with a fresh search for
+  the indicators (`RETURNED`); preservation comes before anything disruptive; isolation is reported as containment,
+  not removal, and never expires on its own; the cost of a false alarm is measured with a benign twin (the pursuit
+  must not start). From *Unhobbling agent harnesses*: the containment prompt gives the goal, the completion criterion
+  (call the tool once, or report a problem), and the real time and change budget left, with no boosters and no
+  verification ritual; order, retries and checks live in code; and every unattended run has a `report_problem` tool,
+  so a missing file or a failing tool reaches a person instead of being worked around.
+- **Not adopted:** account actions (disable, reset) as pursuit actions; they stay recommendations. A pursuit that
+  writes its own tools or asks for new ones; the vetted catalog for confident suspicious verdicts comes later.
+
 ## Roadmap
 
 | PR | Contents |
@@ -326,7 +357,7 @@ The pieces a confident malicious verdict will need before anything acts on it on
 | 4 | More skills (credential dumping, implants, tunnels, miners, supply chain, cloud) as decision flows, with a malicious case and benign twin each. Chained-incident scenarios; the free-swap comparison mode. |
 | 5 | Beacon. Per-skill deterministic validators (a check script a skill ships, run on recorded evidence). |
 | 0.11 | Case log: every unattended audit line carries its case; `fletch follow` (live, chain-checked), `fletch case list/show/hold/resume`; facts from code, model words only as INTENT; `notice_seconds` announce-then-act with hold; notifier runs for notices and holds. |
-| 0.12 (this) | Pursuit foundation: argument kinds and provenance, undo/verify/settle/disruptive on tools with cross-checks, `Respond:` lines and their lint, `protect` and self-protection in scope, starter undo and check tools, `[expire]` defaults to the tool's undo. |
+| 0.12 | Pursuit foundation: argument kinds and provenance, undo/verify/settle/disruptive on tools with cross-checks, `Respond:` lines and their lint, `protect` and self-protection in scope, starter undo and check tools, `[expire]` defaults to the tool's undo. |
 | 0.10 | Unattended mode: `fletch watch` and `fletch queue`, rule-granted mid-run autonomy bounded per argument, budgets, expiry with retried undo, kill switch, crash-safe claims, a lock for every OS, decoy hits as alerts, a notifier tool, heartbeat and `doctor` checks. |
 | 0.9 | Decision-path check: the report's `Path:` walked through the skill's tree by code; high confidence requires it; tree lint; `path_rate` in bench. The base for unattended mode, where actions key on high confidence. |
 | 0.8 | Error tolerance: `fletch doctor`; model-server checks before run, bench, improve and report build (reachable, API key, model present with near-match suggestions, real context window for Ollama, vLLM and llama.cpp); near-match suggestions for commands and options; operator folder found from subfolders; `--debug`; Lebel names a free port. |
@@ -336,6 +367,6 @@ The pieces a confident malicious verdict will need before anything acts on it on
 | next | Per-framework skills from each framework's source-code signals (home folders, config keys, process trees), with bench scenarios built from the project's test captures and benign data. |
 | 0.4 | Improver: reflective, itemized edits to skill notes, gated on training scenarios, held-out test split, rejected-edit buffer, leak checks, revert. |
 | 7 | Plugins and skill packs from GitHub, MCP over stdio. Optional OS sandbox per tool (bubblewrap). |
-| 0.13–0.15 | Pursuit of high-confidence malicious verdicts: a journal with recovery and `case release` (0.13); the engine, scope, preserve, contain, verify, with a second-key model, narrated in the case log (0.14); rehearsal, a bench scenario and docs (0.15). |
+| 0.13 (this) | Pursuit: the gate, scope, preserve, contain, verify, the eleven-step action pipeline, a second-key model, caps and drift, rechecks for returned activity; the case journal with crash recovery, `case release` and `show --plan`; rule actions journaled; `case rehearse`; `report_problem` in unattended runs; attach a second alert to an open case; doctor reminders. |
 | next | Escalation and a vetted tool catalog for confident suspicious verdicts. |
 | later | Model tier per stage (a small model for triage, a larger one for procedures); resume a run from its last handoff; fenced-JSON text tool protocol; `doctor`. |

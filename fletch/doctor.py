@@ -129,6 +129,47 @@ def _unattended_checks(root: Path, state: Path) -> list[Check]:
         out.append(Check("warn", f"unattended: {len(stuck)} expiry undo(s) failing, e.g. {stuck[0]['tool']} "
                                  f"after {stuck[0]['after']} ({stuck[0]['attempts']} attempts)",
                          "the audit log's unattended_expired lines say why; it is retried every 10 minutes"))
+    out += _pursuit_checks(root, state)
+    return out
+
+
+def _pursuit_checks(root: Path, state: Path) -> list[Check]:
+    """Pursuits: is the second key a different model, and is anything paused or still contained."""
+    import os
+    import time
+
+    from . import journal
+    out = []
+    try:
+        pursuing = "pursue" in (root / "unattended.toml").read_text(encoding="utf-8")
+    except OSError:
+        pursuing = False
+    if pursuing:
+        main, key = os.environ.get("FLETCH_MODEL", ""), os.environ.get("FLETCH_VERIFY_MODEL", "")
+        if not key:
+            out.append(Check("warn", "pursuit: a rule has a pursue table but no second-key model is set, so nothing "
+                                     "is pursued", "set FLETCH_VERIFY_MODEL (and FLETCH_VERIFY_BASE_URL) to a different "
+                                                   "model from FLETCH_MODEL"))
+        elif key == main:
+            out.append(Check("warn", f"pursuit: the second key is the same model as the first ({key}), so nothing is "
+                                     "pursued", "set FLETCH_VERIFY_MODEL to a different model"))
+        else:
+            out.append(Check("ok", f"pursuit: second key {key}, a different model from {main or '(FLETCH_MODEL)'}"))
+    if not (state / "cases").is_dir():
+        return out
+    for c in journal.every(state):
+        if c.plan.get("rehearsal"):
+            continue
+        if c.state == "paused":
+            out.append(Check("warn", f"pursuit {c.id} on {c.host} is paused: {c.paused_why[:160]}",
+                             f"fletch case show {c.id} --plan; then fletch case resume {c.id} or release {c.id}"))
+        elif c.in_effect():
+            hours = (time.time() - min(a.done_at or time.time() for a in c.in_effect())) / 3600
+            out.append(Check("warn" if hours >= c.plan.get("pursue", {}).get("remind_after_hours", 8) else "info",
+                             f"case {c.id}: {len(c.in_effect())} change(s) in effect for {hours:.1f} h "
+                             f"({c.state or 'rule actions'})",
+                             f"containment is not removal: once {c.host or 'the host'} is clean, "
+                             f"fletch case release {c.id}"))
     return out
 
 

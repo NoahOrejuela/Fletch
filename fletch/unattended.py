@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import cases
+from . import journal as J
 from .audit import Audit
 from .config import Operator
 from .policy import PolicyError, build_quiver
@@ -44,10 +45,12 @@ from .tools import PLACEHOLDER, Registry, Tool, ToolError
 
 QUEUED = ("[queued for operator approval, not run] Recommend it under Next steps, with why; do not write that it "
           "was done.")
-RULE_KEYS = {"name", "match", "task", "temperament", "quiver", "start", "auto", "max_auto_actions", "dedupe"}
+RULE_KEYS = {"name", "match", "task", "temperament", "quiver", "start", "auto", "max_auto_actions", "dedupe", "pursue"}
 TOP_KEYS = {"rule", "max_runs_per_hour", "dedupe_minutes", "approval_ttl_minutes", "max_auto_actions_per_hour",
-            "model_failures_before_pause", "pause_minutes", "lebel_alerts", "sink", "expire", "lebel_log", "notify"}
-NOTIFY = ("notice", "held", "queued", "result")  # what the sink tool is run for, each with a small JSON file
+            "model_failures_before_pause", "pause_minutes", "lebel_alerts", "sink", "expire", "lebel_log", "notify",
+            "max_pursuits_per_hour"}
+NOTIFY = ("notice", "held", "queued", "result", "paused", "contained", "problem", "returned", "reminder")
+DEFAULT_NOTIFY = ["notice", "result", "paused", "contained", "problem", "returned", "reminder"]
 BOUND_KEYS = {"min", "max", "contains", "pattern", "in_cidr", "not_in_cidr"}
 FINGERPRINTED = ("tools.toml", "temperament.toml", "scope.toml", "unattended.toml")  # what an approval relies on
 CRASHES_BEFORE_FAILED = 2  # an alert whose run killed the watcher this many times is parked, not retried again
@@ -72,6 +75,7 @@ class Rule:
     auto: dict[str, dict] = field(default_factory=dict)  # tool -> bounds on its arguments ({} = any arguments)
     max_auto_actions: int = 3
     dedupe: list[str] = field(default_factory=list)  # fields that make two alerts the same; default: the whole alert
+    pursue: object = None  # pursuit.Pursue: a confident malicious verdict is carried out on its own (pursuit.py)
 
 
 @dataclass
@@ -86,7 +90,8 @@ class Config:
     lebel_alerts: bool = True  # decoy hits (a canary used, a framework indicator) become alerts with source = "lebel"
     sink: str = ""  # a tools.toml tool with one string argument `result`, run after each alert with its result file
     lebel_log: str = ""  # the decoy telemetry to read, inside the operator folder; default: what lebel_deploy writes
-    notify: list[str] = field(default_factory=lambda: ["notice", "result"])  # events the sink is run for
+    notify: list[str] = field(default_factory=lambda: list(DEFAULT_NOTIFY))  # events the sink is run for
+    max_pursuits_per_hour: int = 2
     expire: dict[str, dict] = field(default_factory=dict)  # tool -> {undo = "tool", after_hours = N}
 
 
@@ -187,7 +192,7 @@ def load_config(op: Operator) -> Config:
         raise UnattendedError(f"unattended.toml: {exc}") from None
     problems = [f"unattended.toml: unknown setting(s) {sorted(set(raw) - TOP_KEYS)}"] if set(raw) - TOP_KEYS else []
     top = {k: raw[k] for k in TOP_KEYS - {"rule", "expire"} if k in raw}
-    notify = top.get("notify", ["notice", "result"])
+    notify = top.get("notify", DEFAULT_NOTIFY)
     if not isinstance(notify, list) or any(n not in NOTIFY for n in notify):
         problems.append(f"unattended.toml: notify lists events from {list(NOTIFY)}")
         top.pop("notify", None)
@@ -289,9 +294,14 @@ def _rule(op: Operator, r: dict) -> tuple[Rule | None, list[str]]:
     dedupe = r.get("dedupe", [])
     if not isinstance(dedupe, list) or not all(isinstance(d, str) for d in dedupe):
         out.append(f"{where}: dedupe must be a list of alert field names")
+    pursue = None
+    if "pursue" in r:
+        from .pursuit import parse
+        pursue, pp = parse(op, f"{where}: pursue", r["pursue"], level)
+        out += pp
     if out:
         return None, out
-    return Rule(r["name"], r["match"], r["task"], level, list(quiver), start, auto, n, list(dedupe)), []
+    return Rule(r["name"], r["match"], r["task"], level, list(quiver), start, auto, n, list(dedupe), pursue), []
 
 
 # ---- alerts -------------------------------------------------------------------------------------------------------
@@ -531,6 +541,7 @@ class Autonomy:
     """What one unattended run did on its own and what it queued."""
     done: list[dict] = field(default_factory=list)
     queued: list[str] = field(default_factory=list)
+    pending: str = ""  # the journal id of the rule action about to run; its result closes it
 
 
 def _notice(st: State, cfg: Config, op: Operator, rule: Rule, case: str, tool: Tool, args: dict) -> str:
@@ -577,12 +588,16 @@ def decider(st: State, led: dict, cfg: Config, rule: Rule, alert_id: str, op: Op
             t = now()
             hourly = _recent(led["auto"], 3600, t)
             act.done.append({"tool": tool.name, "args": args, "t": iso(t)})
+            act.pending = "R" + uuid.uuid4().hex[:8]
+            J.append(st.root, case, "action", id=act.pending, tool=tool.name, args=args, source="rule",
+                     state="started", disruptive=tool.disruptive, undo=tool.undo, temperament=rule.temperament)
             led["auto"] = hourly + [t]
             if (exp := cfg.expire.get(tool.name)):
                 undo = op.tools[exp["undo"]]
                 led["undo"].append({"due": t + float(exp.get("after_hours", 24)) * 3600, "tool": undo.name,
                                     "args": {k: v for k, v in args.items() if k in undo.args}, "after": tool.name,
-                                    "alert": alert_id, "temperament": rule.temperament, "attempts": 0})
+                                    "alert": alert_id, "temperament": rule.temperament, "attempts": 0,
+                                    "action": act.pending})
             st.save(led)  # now, not after the run: a watcher killed mid-run must still count it and undo it
             st.log("unattended_auto", case=case, tool=tool.name, args=args, rule=rule.name, alert=alert_id)
             return True
@@ -626,6 +641,13 @@ def _undo_due(st: State, led: dict, op: Operator, out: Pass) -> None:
         if item["due"] > t:
             keep.append(item)
             continue
+        if item.get("action") and item.get("alert"):
+            with contextlib.suppress(cases.CaseError):
+                a = J.replay(st.root, item["alert"]).actions.get(item["action"])
+                if a is not None and not a.in_effect:
+                    st.log("unattended_expired", case=item["alert"], tool=item["tool"], after=item["after"], ok=True,
+                           attempts=0, result="already released")
+                    continue
         level = op.levels.get(item.get("temperament", ""))
         try:
             if level is None or item["tool"] not in op.tools:
@@ -636,6 +658,9 @@ def _undo_due(st: State, led: dict, op: Operator, out: Pass) -> None:
             ok = status == "ok"
         except (ToolError, ScopeViolation, OSError) as exc:
             ok, text = False, str(exc)
+        if ok and item.get("action") and item.get("alert"):
+            with contextlib.suppress(cases.CaseError, OSError):
+                J.append(st.root, item["alert"], "action", id=item["action"], state="undone", result="expired: " + text[:200])
         st.log("unattended_expired", case=item.get("alert", ""), tool=item["tool"], after=item["after"], ok=ok,
                attempts=item.get("attempts", 0) + 1, result=text[:300])
         out.undone.append(f"{item['tool']} (expiring {item['after']}): " + ("ok" if ok else "FAILED: " + text[:120]))
@@ -749,8 +774,58 @@ def _record(line: bytes):
     return None
 
 
+def _rule_named(cfg: Config, name: str) -> Rule | None:
+    return next((r for r in cfg.rules if r.name == name), None)
+
+
+def _pursuits(op: Operator, st: State, cfg: Config, led: dict, out: Pass, make_model, make_verifier) -> None:
+    """Each pass, before new alerts: an action a stop left half-done is checked (never run again); a resumed or
+    interrupted pursuit carries on; a contained case is checked again and, while it stays contained, reminds."""
+    from .pursuit import Pursuit
+    for c in J.every(st.root):
+        if c.plan.get("rehearsal"):
+            continue
+        rule = _rule_named(cfg, c.plan.get("rule", "")) if c.plan else None
+        try:
+            if c.state != "pursuing" and any(a.state == "started" for a in c.actions.values()):
+                Pursuit(op, st, cfg, rule, c.id, None, None).recover()
+            if c.state == "pursuing":
+                if rule is None or rule.pursue is None:
+                    Pursuit(op, st, cfg, rule, c.id, None, None).pause(
+                        f"rule '{c.plan.get('rule')}' or its pursue table is gone")
+                    continue
+                verifier = make_verifier() if make_verifier else None
+                eng = Pursuit(op, st, cfg, rule, c.id, make_model(), verifier)
+                if verifier is None:
+                    eng.pause("no second-key model is set (FLETCH_VERIFY_MODEL)")
+                    continue
+                lock = Lock(cases.case_dir(st.root) / f"{c.id}.lock")
+                if lock.acquire(wait=5):
+                    with lock:
+                        out.notes.append(f"pursuit {c.id}: {eng.run()}")
+            elif c.state == "contained":
+                eng = Pursuit(op, st, cfg, rule, c.id, None, None)
+                eng.recheck()
+                eng.remind()
+        except Exception as exc:  # noqa: BLE001 - one case must not stop the watcher
+            st.log("problem", case=c.id, text=f"pursuit pass: {type(exc).__name__}: {exc}"[:300], by="code")
+
+
+def rehearse(op: Operator, alert_file: Path, state: Path, make_model: Callable, make_verifier: Callable | None, *,
+             context_chars: int = 48_000) -> tuple[str, Path]:
+    """Run one alert as `fletch watch` would, in a state folder of its own, with every change and probe checked but
+    not run: the rule, the run, the gate, the pursuit and the second key, so an operator sees what would happen."""
+    folder = Path(state) / "rehearsals" / time.strftime("%Y%m%dT%H%M%S")
+    st = State(folder)
+    alert = json.loads(Path(alert_file).read_text(encoding="utf-8"))
+    name = f"rehearsal-{Path(alert_file).stem}.json"
+    write_json(st.inbox / name, alert)
+    watch_once(op, folder, make_model, make_verifier, context_chars=context_chars, rehearse=True)
+    return Path(name).stem, folder
+
+
 def watch_once(op: Operator, state: Path, make_model: Callable, make_verifier: Callable | None = None, *,
-               context_chars: int = 48_000, every: float = 0) -> Pass:
+               context_chars: int = 48_000, every: float = 0, rehearse: bool = False) -> Pass:
     """Handle every alert in the inbox once, within the guards. Returns what happened."""
     st, out = State(state), Pass()
     cfg = load_config(op)
@@ -769,13 +844,16 @@ def watch_once(op: Operator, state: Path, make_model: Callable, make_verifier: C
             return out
         _undo_due(st, led, op, out)
         st.save(led)
+        if not rehearse:
+            _pursuits(op, st, cfg, led, out, make_model, make_verifier)
+            st.save(led)
         for alert_path in sorted(st.inbox.glob("*.json")):
             t = now()
             if st.stop.exists() or led.get("paused_until", 0) > t or \
                     len(_recent(led["runs"], 3600, t)) >= cfg.max_runs_per_hour:
                 out.waiting.append(alert_path.name)
                 continue
-            _handle(op, st, led, cfg, alert_path, out, make_model, make_verifier, context_chars)
+            _handle(op, st, led, cfg, alert_path, out, make_model, make_verifier, context_chars, rehearse)
         return out
     finally:
         with contextlib.suppress(Exception):
@@ -786,7 +864,7 @@ def watch_once(op: Operator, state: Path, make_model: Callable, make_verifier: C
 
 
 def _handle(op: Operator, st: State, led: dict, cfg: Config, alert_path: Path, out: Pass, make_model,
-            make_verifier, context_chars: int) -> None:
+            make_verifier, context_chars: int, rehearse: bool = False) -> None:
     claimed = st.processing / alert_path.name
     try:
         alert_path.replace(claimed)
@@ -809,6 +887,17 @@ def _handle(op: Operator, st: State, led: dict, cfg: Config, alert_path: Path, o
         out.skipped.append(f"{claimed.name}: no rule matched")
         st.log("unattended_skipped", alert=claimed.stem, why="no rule matched")
         return
+    if rule.pursue is not None and isinstance(host := field_of(alert, rule.pursue.host_field), str) \
+            and (owner := J.open_on(st.root, host)) is not None:  # one pursuit per host: the new alert joins it
+        J.append(st.root, owner.id, "attached", alert=claimed.stem, rule=rule.name)
+        st.log("case_attach", case=owner.id, alert=claimed.stem, host=host, rule=rule.name)
+        notify(op, st, cfg, rule, "problem", {"case": owner.id, "text": f"a new alert {claimed.stem} on {host}, which "
+                                                                     "this case is pursuing, was attached to it"})
+        write_json(st.done / f"{claimed.stem}.result.json", {"event": "result", "case": owner.id, "attached_to": owner.id,
+                                                         "alert": claimed.stem, "rule": rule.name})
+        claimed.replace(st.done / claimed.name)
+        out.skipped.append(f"{claimed.name}: attached to case {owner.id} (pursuing {host})")
+        return
     same = [field_of(alert, k) for k in rule.dedupe] if rule.dedupe else alert  # never merge alerts that differ
     key = rule.name + "|" + hashlib.sha256(json.dumps(same, sort_keys=True, default=str).encode()).hexdigest()[:16]
     if t - led["seen"].get(key, 0) < cfg.dedupe_minutes * 60:
@@ -822,13 +911,24 @@ def _handle(op: Operator, st: State, led: dict, cfg: Config, alert_path: Path, o
     cases.start(st.root, alert_id, alert=claimed.name, rule=rule.name, temperament=rule.temperament)
     st.log("case_open", case=alert_id, alert=claimed.name, rule=rule.name, temperament=rule.temperament)
     try:
-        reg = Registry(op.tools, op.root, level, scope=op.scope, decide=decider(st, led, cfg, rule, alert_id, op, act))
+        reg = Registry(op.tools, op.root, level, scope=op.scope, decide=decider(st, led, cfg, rule, alert_id, op, act),
+                       dry_run=rehearse)
         quiver = build_quiver(op.skills, level, op.levels, reg.base(), reg.risks(), rule.quiver or None,
                               rule.start or None)
-        runner = Runner(model=make_model(), registry=reg, skills=op.skills, quiver=quiver, core=op.core,
+        model, verifier = make_model(), (make_verifier() if make_verifier else None)
+        runner = Runner(model=model, registry=reg, skills=op.skills, quiver=quiver, core=op.core,
                         audit=st.audit, reason=f"unattended: alert {alert_id} (rule {rule.name})",
-                        verifier=make_verifier() if make_verifier else None, context_chars=context_chars)
+                        verifier=verifier, context_chars=context_chars)
         runner.case = alert_id
+        runner.on_problem = lambda text: notify(op, st, cfg, rule, "problem", {"case": alert_id, "text": text})
+        logged = reg.on_call
+
+        def on_call(rec: dict) -> None:  # a rule's own action, journaled with its result so release can undo it
+            logged(rec)
+            if rec.get("approval") == "rule" and act.pending and rec.get("status") in ("ok", "failed"):
+                J.append(st.root, alert_id, "action", id=act.pending, state="done" if rec["status"] == "ok" else "failed")
+                act.pending = ""
+        reg.on_call = on_call
         run = runner.run(build_task(rule, alert))
         record = save(run, st.root, op.skills)
     except (PolicyError, ValueError) as exc:  # a configuration mistake: the alert waits in failed/ with the reason
@@ -854,7 +954,10 @@ def _handle(op: Operator, st: State, led: dict, cfg: Config, alert_path: Path, o
         out.notes.append(f"the model server failed {led['failures']} times in a row: paused {cfg.pause_minutes:g} min")
         st.log("unattended_paused", failures=led["failures"], minutes=cfg.pause_minutes)
         led["failures"] = 0
-    result = {"event": "result", "case": alert_id, "alert": alert_id, "rule": rule.name, "temperament": rule.temperament, "record": str(record),
+    pursued = ""
+    if rule.pursue is not None:
+        pursued = _pursue(op, st, cfg, rule, alert_id, alert, run, model, verifier, led, rehearse)
+    result = {"event": "result", "case": alert_id, "pursuit": pursued, "alert": alert_id, "rule": rule.name, "temperament": rule.temperament, "record": str(record),
               "finished": iso(now()), "verdict": run.verdict, "confidence": run.confidence,
               "needs_review": run.needs_review, "path": run.review.walk.as_dict(),
               "second_opinion": {"verdict": run.second_verdict, "agreement": run.agreement},
@@ -864,7 +967,8 @@ def _handle(op: Operator, st: State, led: dict, cfg: Config, alert_path: Path, o
     write_json(result_path, result)
     claimed.replace(st.done / claimed.name)
     cases.finish(st.root, alert_id, status="done", verdict=run.verdict, confidence=run.confidence,
-                 needs_review=run.needs_review, auto=len(act.done), queued=len(act.queued), result=str(result_path))
+                 needs_review=run.needs_review, auto=len(act.done), queued=len(act.queued), result=str(result_path),
+                 pursuit=pursued)
     st.log("unattended_run", case=alert_id, alert=alert_id, rule=rule.name, verdict=run.verdict,
            confidence=run.confidence, auto=len(act.done), queued=len(act.queued), error=bool(run.error))
     out.ran.append(claimed.name)
@@ -873,9 +977,35 @@ def _handle(op: Operator, st: State, led: dict, cfg: Config, alert_path: Path, o
         _sink(op, st, cfg, rule, result_path)
 
 
-def _sink(op: Operator, st: State, cfg: Config, rule: Rule, result_path: Path) -> None:
+def _pursue(op: Operator, st: State, cfg: Config, rule: Rule, case: str, alert: dict, run, model, verifier, led: dict,
+            rehearse: bool) -> str:
+    """The gate, then the pursuit (pursuit.py). Returns the pursuit's state, or 'skipped'."""
+    from .pursuit import Pursuit, gate
+    try:
+        plan, why = gate(op, st, cfg, rule, case, alert, run, model, verifier, led)
+        if plan is None:
+            J.append(st.root, case, "skipped", why=why)
+            st.log("pursue_skipped", case=case, why=why)
+            return "skipped"
+        eng = Pursuit(op, st, cfg, rule, case, model, verifier, rehearse=rehearse)
+        eng.open(plan, led)
+        st.save(led)
+        lock = Lock(cases.case_dir(st.root) / f"{case}.lock")
+        if not lock.acquire(wait=10):
+            return eng.pause("the case is locked by a release")
+        with lock:
+            return eng.run()
+    except Exception as exc:  # noqa: BLE001 - the run is done; a pursuit failure pauses the case, not the watcher
+        why = f"{type(exc).__name__}: {exc}"[:300]
+        with contextlib.suppress(Exception):
+            J.append(st.root, case, "paused", why=f"pursuit error: {why}")
+        st.log("pursue_paused", case=case, why=f"pursuit error: {why}")
+        return "paused"
+
+
+def _sink(op: Operator, st: State, cfg: Config, rule: Rule | None, result_path: Path) -> None:
     """The operator's notifier: a tools.toml tool, so it is held to the same argument and program checks."""
-    level = op.levels[rule.temperament]  # the operator named this tool for exactly this: allow its risk class
+    level = op.levels.get(rule.temperament if rule else "low") or next(v for k, v in op.levels.items() if k)
     level = dataclasses.replace(level, allow=frozenset(level.allow | {op.tools[cfg.sink].risk}))
     reg = Registry(op.tools, op.root, level, scope=op.scope, decide=lambda tool, args: True)
     try:

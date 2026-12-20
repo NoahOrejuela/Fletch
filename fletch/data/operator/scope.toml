@@ -5,4 +5,8 @@
 # Entries: host-name patterns (* and ?, case-insensitive) or networks (10.0.0.0/8, 192.0.2.7/32).
 # In defensive work scope covers YOUR assets (the host you isolate), not attacker addresses (the IP you block).
 
-assets = ["wks*", "srv*", "*.corp.example", "10.0.0.0/8", "127.0.0.1/32"]   # loopback: where decoys bind by default
+assets = ["wks*", "srv*", "app*", "web*", "fs*", "*.corp.example", "10.0.0.0/8", "127.0.0.1/32"]   # loopback: where decoys bind by default
+
+# Assets no response may ever touch, in the same syntax: a pursuit or rule action naming one is refused. Loopback,
+# link-local addresses and Fletch's own host and model servers are always protected, whatever this says.
+# protect = ["dc*", "10.0.0.53/32"]
