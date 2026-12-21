@@ -14,9 +14,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .evidence import IOC, REF, Store
+from .evidence import IOC, LINE_REF, REF, Store
 from .policy import CONFIDENCE
-from .skills import END_VERDICT, Skill, flow, flow_start
+from .skills import END_VERDICT, Skill, checks, flow, flow_start
 
 VERDICTS = ("malicious", "suspicious", "benign", "unknown")
 CORE_SECTIONS = ("Summary", "Evidence", "Verdict", "Next steps")
@@ -93,9 +93,10 @@ class Walk:
                 "missing": self.missing, "problems": self.problems}
 
 
-def check_path(report: str, skill: Skill, verdict: str, quoted: set[str]) -> Walk:
+def check_path(report: str, skill: Skill, verdict: str, quoted: set[str], store: Store | None = None) -> Walk:
     """Walk the report's last Path line through the skill's tree. `quoted` holds the record ids that verified Evidence
-    bullets quote: a positive answer must name one of them."""
+    bullets quote: a positive answer must name one of them. With the store, a question's `Check:` pattern is held
+    against every line the tools returned: yes needs a line that matches, no must have none."""
     tree = flow(skill.body)
     if not tree:
         return Walk()
@@ -141,6 +142,14 @@ def check_path(report: str, skill: Skill, verdict: str, quoted: set[str]) -> Wal
         if nxt != taken:
             w.problems.append(f"at {node}, '{answer}' leads to {taken}, not {nxt}")
             return w
+        if store is not None and (pat := checks(skill.body)[0].get(node)) is not None and answer.split(" ")[0] in ("yes", "no"):
+            seen = next(((r.id, i, ln) for r in store.records.values() if r.intact()
+                         for i, ln in enumerate(r.text.splitlines(), 1) if pat.search(ln)), None)
+            if answer.startswith("yes") and seen is None:
+                w.problems.append(f"at {node} the answer is yes, but no line the tools returned shows it; search for it, "
+                                  "or answer from what the evidence does show")
+            elif answer.startswith("no") and seen is not None:
+                w.problems.append(f"at {node} the answer is no, but {seen[0]}:L{seen[1]} shows it: {seen[2][:200]}")
         if answer.split(" ")[0] not in NO_EVIDENCE_ANSWERS and not set(refs) & quoted:
             w.problems.append(f"after {node} {answer}, name the record that shows it, e.g. [E2], and quote that "
                               "record in your Evidence")
@@ -190,6 +199,17 @@ def review(report: str, skill: Skill, store: Store, task: str) -> Review:
         r.gaps.append("missing sections: " + ", ".join(r.missing_sections))
     lines: set[tuple[str, int, str]] = set()
     for n, bullet in enumerate(evidence_lines(report, sections), 1):
+        refs = [m.group(0) for m in LINE_REF.finditer(bullet)]
+        if refs:  # cited by line number: the line itself is the quote, checked by looking it up
+            found = [store.resolve(ref) for ref in refs]
+            if not any(f[0] for f in found):
+                r.gaps.append(f"Evidence bullet {n}: {refs[0]} is not a line of that output. Use the L number shown "
+                              "beside the line")
+                continue
+            for rid, num, line in (f for f in found if f[0]):
+                r.cited.append({"id": rid, "quote": line, "line": num})
+                lines.add((rid, num - 1, ""))
+            continue
         ids = [f"E{i}" for i in REF.findall(bullet)]
         quotes = quoted(bullet)
         if not ids:
@@ -216,14 +236,63 @@ def review(report: str, skill: Skill, store: Store, task: str) -> Review:
     r.ungrounded = sorted({i for i in IOC.findall(report) if i.lower() not in known})
     if r.ungrounded:
         r.gaps.append("these indicators appear in no tool output: " + ", ".join(r.ungrounded))
-    r.walk = check_path(report, skill, r.verdict, {c["id"] for c in r.cited})
+    r.walk = check_path(report, skill, r.verdict, {c["id"] for c in r.cited}, store)
     return r
+
+
+def report_names(skill: Skill) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(CORE_SECTIONS + skill.report_sections + ("Path",)))
+
+
+def split_sections(report: str, names: tuple[str, ...]) -> list[tuple[str, str]]:
+    """[(section name, its text with its header line)], the text before the first header under ''."""
+    out: list[tuple[str, list[str]]] = [("", [])]
+    for line in report.splitlines():
+        name = next((n for n in names if _header(n).match(line)), None)
+        if name:
+            out.append((name, [line]))
+        else:
+            out[-1][1].append(line)
+    return [(n, "\n".join(ls)) for n, ls in out]
+
+
+def merge_report(old: str, new: str, names: tuple[str, ...]) -> str:
+    """A repair that rewrites only some sections, laid over the report it fixes. A reply with no section headers is
+    taken whole. A small model writes about ten times slower than it reads: rewriting a whole report to fix one
+    Path line costs minutes on a CPU."""
+    fresh = split_sections(new, names)
+    if not old.strip() or len(fresh) <= 1:
+        return new
+    given = {n: t for n, t in fresh if n}
+    before = split_sections(old, names)
+    out = [before[0][1]] if before[0][1].strip() else []
+    for n, t in before[1:]:
+        out.append(given.pop(n, t))
+    out += [t for n, t in fresh if n in given]
+    return "\n".join(out).strip()
+
+
+def with_found(report: str, found: list[dict], names: tuple[str, ...]) -> str:
+    """The evidence the model recorded as it worked, as Evidence bullets, unless the report already cites that line."""
+    parts = split_sections(report, names)
+    low = "\n".join(t for n, t in parts if n == "Evidence").lower()  # a line cited only in the Path is not Evidence
+    missing = [f for f in found if f"{f['id']}:l{f['line']}".lower() not in low]
+    if not missing:
+        return report
+    bullets = "\n".join(f'- [{f["id"]}:L{f["line"]}] ' + (f["why"] if f.get("why") else f["quote"][:90])
+                        for f in missing)
+    if any(n == "Evidence" for n, _ in parts):
+        return "\n".join(t.rstrip() + "\n" + bullets if n == "Evidence" else t for n, t in parts).strip()
+    at = next((i for i, (n, _) in enumerate(parts) if n in ("Path", "Verdict")), len(parts))
+    parts.insert(at, ("Evidence", "Evidence:\n" + bullets))
+    return "\n".join(t for _, t in parts if t).strip()
 
 
 def gaps_note(r: Review) -> str:
     return ("[harness] Your report cannot be accepted yet:\n" + "\n".join(f"- {g}" for g in r.all_gaps) +
-            '\nFix these, using tools if you need more evidence, then write the whole report again. Evidence bullets '
-            'look like: - [E2] "exact text from that output" - why it matters.')
+            '\nFix these, using tools if you need more evidence. Write only the sections that change (for example just '
+            'the Path line, or one Evidence bullet): the rest of your report is kept. Evidence bullets cite a line by '
+            'its number: - [E2:L5] why it matters.')
 
 
 # -- second opinion ------------------------------------------------------------------------------------------------
@@ -243,8 +312,9 @@ Verdict: <one word>
 Why: <one sentence citing the evidence>"""
 
 
-def second_opinion(model, task: str, store: Store) -> tuple[str, str]:
-    """(verdict, reply text). The reviewer gets only the task and the raw records, oldest first, up to a budget."""
+def second_opinion(model, task: str, store: Store, tree: str = "") -> tuple[str, str]:
+    """(verdict, reply text). The reviewer gets only the task, the raw records (oldest first, up to a budget) and the
+    skill's decision tree, so it judges by the same standard, never by the first model's reading."""
     parts, used = [], 0
     for rec in store.records.values():
         block = f"[{rec.id}] {rec.tool} {rec.args}\n{rec.text}"
@@ -254,7 +324,9 @@ def second_opinion(model, task: str, store: Store) -> tuple[str, str]:
         used += len(block)
         if used >= SECOND_OPINION_CHARS:
             break
-    messages = [{"role": "system", "content": SECOND_OPINION},
+    system = SECOND_OPINION + (f"\n\nThe team decides this kind of alert with this tree. Walk it from the evidence "
+                               f"alone; the end node you reach gives the verdict.\n{tree}" if tree else "")
+    messages = [{"role": "system", "content": system},
                 {"role": "user", "content": f"Task: {task}\n\nEvidence:\n" + "\n\n".join(parts)}]
     reply = model.chat(messages, None)
     return read_verdict(reply.text), reply.text.strip()

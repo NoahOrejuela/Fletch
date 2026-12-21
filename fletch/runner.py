@@ -12,18 +12,20 @@ import datetime
 import json
 import math
 import os
+import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .audit import Audit
-from .evidence import IOC, Store
+from .evidence import IOC, LINE_REF, Store, numbered
 from .model import ModelError, Reply
 from .policy import Quiver
 from .pursuit import PROBLEM_TOOL
-from .review import Review, agreement, confidence, gaps_note, review, second_opinion
+from .review import (Review, agreement, confidence, gaps_note, merge_report, report_names, review, second_opinion,
+                     with_found)
 from .scope import ScopeViolation
-from .skills import Skill, render
+from .skills import Skill, render, tree_text
 from .tools import Registry, ToolError
 
 MAX_CALLS_PER_TURN = 4
@@ -37,19 +39,37 @@ OMITTED = "[earlier output omitted to save context; its id still counts as evide
 
 HANDOFF = {"type": "function", "function": {
     "name": "handoff",
-    "description": ("End this stage and continue with another skill from the list. Each evidence item names the "
-                    "record (E#) its quote is copied from. The cite must be copied from tool output and contain one "
-                    "of the next skill's triggers. To finish instead, write your final report without a tool call."),
-    "parameters": {"type": "object", "required": ["summary", "evidence", "next_skill", "cite"], "properties": {
+    "description": ("End this stage and continue with another skill from the list. Evidence you recorded comes along "
+                    "by itself. The cite is the line that calls for the next skill, by its number (E2:L5); it must "
+                    "contain one of that skill's triggers. To finish instead, write your final report without a tool "
+                    "call."),
+    "parameters": {"type": "object", "required": ["summary", "next_skill", "cite"], "properties": {
         "summary": {"type": "string", "description": "what this stage established, in one or two sentences"},
-        "evidence": {"type": "array", "description": f"up to {MAX_EVIDENCE} items worth carrying forward",
-                     "items": {"type": "object", "required": ["id", "quote"], "properties": {
-                         "id": {"type": "string", "description": "the record id shown with the output, e.g. E2"},
-                         "quote": {"type": "string", "description": "exact text from that record"},
-                         "note": {"type": "string", "description": "why it matters"}}}},
         "next_skill": {"type": "string", "description": "a skill name from the list"},
-        "cite": {"type": "string", "description": "the exact evidence line that calls for that skill"},
+        "cite": {"type": "string", "description": "the line that calls for that skill, e.g. E2:L5"},
+        "evidence": {"type": "array", "description": f"more lines to carry forward by number, up to {MAX_EVIDENCE}",
+                     "items": {"type": "string", "description": "a line by its number, e.g. E2:L5"}},
         "open_questions": {"type": "array", "items": {"type": "string"}}}}}}
+RECORD = {"type": "function", "function": {
+    "name": "record_evidence",
+    "description": ("Keep lines that bear on the verdict as you find them, by number (E2:L5). They become the Evidence "
+                    "of your report and travel with a handoff, so you need not copy them out later."),
+    "parameters": {"type": "object", "required": ["refs", "why"], "properties": {
+        "refs": {"type": "array", "items": {"type": "string"}, "description": "line numbers, e.g. [\"E2:L5\"]"},
+        "why": {"type": "string", "description": "what these lines show, in a few words"}}}}}
+HISTORY = {"type": "function", "function": {
+    "name": "case_history",
+    "description": "Earlier cases that mention an address, domain, hash, host or account, with their verdicts.",
+    "parameters": {"type": "object", "required": ["value"], "properties": {
+        "value": {"type": "string", "description": "the indicator, copied from tool output"}}}}}
+SHORT = 90  # a carried line is shown this long: its number is what counts, and a model copies what it is shown
+
+
+def _short(line: str) -> str:
+    return line if len(line) <= SHORT else line[:SHORT].rstrip() + " ..."
+
+
+FILE_WORD = re.compile(r"(?<![\w/.-])([\w.-]+\.(?:log|txt|json|jsonl|csv|evtx|xml))\b")
 
 
 @dataclass
@@ -59,6 +79,7 @@ class Stage:
     steps: int = 0
     stalled: bool = False
     repaired: bool = False  # the report review already gave this stage its one turn to fix gaps
+    report: str = ""  # the report the repair turn fixes; its sections stand unless the repair rewrites them
     end: str = ""  # report | handoff | limit | stall | scope | error
 
 
@@ -87,6 +108,9 @@ class Run:
     wrap_up: bool = False
     tokens_out: int = 0
     largest_prompt: int = 0
+    model_seconds: float = 0.0  # time spent waiting on the model: tokens_out over this is its writing speed
+    found: list[dict] = field(default_factory=list)  # lines the model recorded as it worked: {id, line, quote, why}
+    prefetched: list[str] = field(default_factory=list)  # what code read before the first turn, as shown
     error: str = ""
     evidence: Store = field(default_factory=Store)
 
@@ -127,6 +151,8 @@ class Runner:
         self.slowest = 0.0  # seconds, the slowest model reply so far: sizes the final report's grace
         self.last_dropped: list[dict] = []  # the last accepted handoff's quotes that did not check out
         self.verifier = verifier  # a second model for the independent verdict, or None
+        self.prefetch: list[tuple[str, str]] = []  # (tool, argument): files the task names, read before the first turn
+        self.history = None  # unattended: value -> text of earlier cases that mention it
         self.case = ""  # unattended runs: every audit line carries it, so `fletch follow` can narrate the case
         self.on_problem = lambda text: None  # unattended: the operator's notifier, for report_problem
         self.temperament = registry.temperament
@@ -186,13 +212,20 @@ class Runner:
         return "\n\n".join(parts)
 
     def user(self, run: Run) -> str:
+        read = ("\n\n# Already read for you (cite lines by number, e.g. E1:L3)\n" + "\n\n".join(run.prefetched)
+                if run.prefetched else "")  # every stage: a fresh stage would otherwise read the same files again
         if not run.ledger and not run.summaries:
-            return run.task
+            return run.task + read
         out = [run.task, "", "# Handoff ledger (every quote was checked against its record; the ids still count)"]
         out += [f"Stage {i} ({s}): {text}" for i, (s, text) in enumerate(zip(run.skills_used(), run.summaries), 1)]
         if run.ledger:
             out.append("Evidence:")
-            out += [f'- [{e["id"]}] "{e["quote"]}"' + (f" ({e['note']})" if e.get("note") else "") for e in run.ledger]
+            out += [f'- [{e["id"]}:L{e["line"]}] {_short(e["quote"])}' if e.get("line") else
+                    f'- [{e["id"]}] "{e["quote"]}"' for e in run.ledger]  # a line by number needs no copy: shown cut
+            out[-len(run.ledger):] = [ln + (f" ({e['note']})" if e.get("note") else "")
+                                      for ln, e in zip(out[-len(run.ledger):], run.ledger)]
+        if read:
+            out.append(read.strip("\n"))
         return "\n".join(out)
 
     # -- checkpoint ----------------------------------------------------------------------------------------------
@@ -216,9 +249,18 @@ class Runner:
             return None, f"evidence must be a list of at most {MAX_EVIDENCE} items", []
         kept, dropped = [], []
         for i, e in enumerate(evidence, 1):
+            if isinstance(e, str) and LINE_REF.search(e):
+                e = {"ref": e}  # the schema's form: a bare line reference
             if not isinstance(e, dict):
-                return None, f"evidence {i}: give an object with id and quote", []
+                return None, f"evidence {i}: give a line by its number, e.g. E2:L5", []
             rid, quote, note = str(e.get("id") or ""), e.get("quote"), str(e.get("note") or "")
+            ref = str(e.get("ref") or (rid if LINE_REF.search(rid) else ""))
+            if ref:
+                lid, num, line = run.evidence.resolve(ref)
+                if not lid:
+                    return None, f"evidence {i}: {ref} is not a line of that output; use the L number shown", []
+                kept.append({"id": lid, "line": num, "quote": line[:MAX_QUOTE], "note": note[:200]})
+                continue
             if not isinstance(quote, str) or not MIN_QUOTE <= len(quote.strip()) <= MAX_QUOTE:
                 return None, f"evidence {i}: a quote must be {MIN_QUOTE}-{MAX_QUOTE} characters of tool output", []
             rec = run.evidence.get(rid)
@@ -241,7 +283,15 @@ class Runner:
                     if near else " Copy it exactly from the output, or drop this item.")
             return None, f"evidence {d['item']}: the quote is not in {d['id']}.{hint}", []
         self.last_dropped = dropped  # quotes that did not check out: never in the ledger, said in the next stage
+        have = {(k["id"], k.get("line")) for k in kept} | {(x["id"], x.get("line")) for x in run.ledger}
+        kept += [{"id": f["id"], "line": f["line"], "quote": f["quote"][:MAX_QUOTE], "note": f.get("why", "")[:200]}
+                 for f in run.found if (f["id"], f["line"]) not in have]  # recorded evidence comes along by itself
         cite = str(args.get("cite") or "")
+        if LINE_REF.search(cite):
+            lid, _, line = run.evidence.resolve(cite)
+            if not lid:
+                return None, f"cite: {LINE_REF.search(cite).group(0)} is not a line of that output; use the L number shown", []
+            cite = line
         if stage.stalled and name == skill.fallback:
             return nxt, "", kept  # the operator named this fallback; no trigger citation needed
         if not run.evidence.anywhere(cite):
@@ -264,6 +314,7 @@ class Runner:
             run.error = str(exc)
             return None
         self.slowest = max(self.slowest, time.monotonic() - started)
+        run.model_seconds += time.monotonic() - started
         run.tokens_out += reply.tokens_out
         run.largest_prompt = max(run.largest_prompt, reply.tokens_in)
         return reply
@@ -282,18 +333,63 @@ class Runner:
     def finish_without_tools(self, run: Run, messages: list[dict], note: str) -> None:
         messages.append({"role": "user", "content": note})
         reply = self.ask(run, messages, None, time.monotonic() + max(FINAL_GRACE, GRACE_FACTOR * self.slowest))
-        if reply is not None:
-            run.final = reply.text.strip()
+        skill = getattr(self, "skills", {}).get(run.stages[-1].skill) if run.stages else None
+        names = report_names(skill) if skill else ("Summary", "Evidence", "Verdict", "Next steps", "Path")
+        stage = run.stages[-1] if run.stages else Stage("")
+        if reply is not None and reply.text.strip():
+            run.final = with_found(merge_report(stage.report, reply.text.strip(), names), run.found, names)
+        elif stage.report or run.found:  # no reply in time: what was written and recorded still stands
+            run.final = with_found(stage.report, run.found, names)
+
+    def record(self, run: Run, args) -> tuple[str, bool]:
+        """record_evidence: each line looked up by number and kept, with what the model says it shows."""
+        refs = (args or {}).get("refs") if isinstance(args, dict) else None
+        refs = [refs] if isinstance(refs, str) else refs
+        why = str((args or {}).get("why", "") if isinstance(args, dict) else "")[:200]
+        if not isinstance(refs, list) or not refs:
+            return "[refused] give refs as a list of line numbers, e.g. [\"E2:L5\"]", False
+        out, bad = [], []
+        for ref in refs[:MAX_EVIDENCE]:
+            rid, num, line = run.evidence.resolve(str(ref))
+            if not rid:
+                bad.append(str(ref)[:40])
+                continue
+            if not any(f["id"] == rid and f["line"] == num for f in run.found):
+                run.found.append({"id": rid, "line": num, "quote": line, "why": why})
+            out.append(f"{rid}:L{num} {line[:160]}")
+        self.log("record_evidence", refs=[o.split(" ")[0] for o in out], bad=bad, why=why)
+        msg = ("[recorded]\n" + "\n".join(out) if out else "") + \
+              (f"\n[not lines of any output: {', '.join(bad)}; use the L number shown beside a line]" if bad else "")
+        return msg.strip(), bool(out)
+
+    def read_first(self, run: Run, task: str) -> None:
+        """Files the task names, read by code before the first model turn: the model's first move is always to read
+        them, and that turn costs a minute or more on a CPU."""
+        for tool, arg in self.prefetch:
+            for name in dict.fromkeys(FILE_WORD.findall(task)):
+                try:
+                    status, text, argv = self.registry.call(tool, {arg: name}, frozenset({tool}))
+                except (ToolError, ScopeViolation):
+                    continue
+                if status != "ok":
+                    continue
+                rec = run.evidence.add(tool, {arg: name}, argv, text)
+                shown = numbered(text)
+                cap = max(2000, self.budget // 6)
+                run.prefetched.append(f"[{rec.id}] {tool} {json.dumps({arg: name})}\n"
+                                      + (shown if len(shown) <= cap else shown[:cap] + "\n[... cut: search it]"))
 
     def stage(self, run: Run, skill: Skill, deadline: float) -> tuple[str, Skill | None]:
         stage = Stage(skill.name)
         run.stages.append(stage)
         visible = frozenset((self.registry.base() | set(skill.tools)) & self.quiver.ceiling)
-        tools = self.registry.schemas(visible) + ([HANDOFF] if self.can_hand_off(run) else []) \
+        tools = self.registry.schemas(visible) + ([HANDOFF] if self.can_hand_off(run) else []) + [RECORD] \
+            + ([HISTORY] if self.history else []) \
             + ([PROBLEM_TOOL] if self.case else [])  # nobody is at the terminal: a way to say what is wrong
         messages = [{"role": "system", "content": self.system(skill, run)}, {"role": "user", "content": self.user(run)}]
         self.log("stage", skill=skill.name, version=skill.version, number=len(run.stages), tools=sorted(visible))
         fails, shown_cap = 0, max(2000, self.budget // 6)
+        names = report_names(skill)
         while self.steps_left > 0 and time.monotonic() < deadline:
             reply = self.ask(run, messages, tools, deadline)
             if reply is None:
@@ -311,19 +407,21 @@ class Runner:
                     messages.append({"role": "user", "content": "[harness] Your reply was empty. Call a tool, hand "
                                                                 "off, or write your final report."})
                     continue
-                rev = review(reply.text, skill, run.evidence, run.task)
+                text = with_found(merge_report(stage.report, reply.text.strip(), names), run.found, names)
+                rev = review(text, skill, run.evidence, run.task)
                 skipped = self.skipped_skills(run, skill)
                 if (rev.all_gaps or skipped) and not stage.repaired and self.steps_left > 0 and time.monotonic() < deadline:
                     stage.repaired = True  # verify-on-stop: one turn to fix exactly what is listed
                     gaps = rev.all_gaps + skipped
                     rev.walk.problems = []  # now listed in gaps: the note must not name them twice
-                    stage.events.append({"kind": "gaps", "gaps": gaps, "report": reply.text.strip()[:4000]})
+                    stage.report = text  # a repair rewrites only what it must; the rest is laid back over it
+                    stage.events.append({"kind": "gaps", "gaps": gaps, "report": text[:4000]})
                     self.log("report_gaps", skill=skill.name, gaps=gaps)
                     rev.gaps = gaps
                     messages.append({"role": "user", "content": gaps_note(rev)})
                     continue
                 stage.end = "report"
-                run.final = reply.text.strip()
+                run.final = text
                 return "report", None
             for i, c in enumerate(reply.calls):
                 if i >= MAX_CALLS_PER_TURN:
@@ -339,6 +437,22 @@ class Runner:
                     self.on_problem(text)
                     messages.append({"role": "tool", "tool_call_id": c.id,
                                      "content": "[noted for the operator] Carry on with what you can."})
+                    continue
+                if c.name == "record_evidence":
+                    msg, ok = self.record(run, c.args)
+                    fails = 0 if ok else fails + 1
+                    stage.events.append({"kind": "record", "args": c.args, "ok": ok})
+                    messages.append({"role": "tool", "tool_call_id": c.id, "content": msg})
+                    continue
+                if c.name == "case_history" and self.history:
+                    value = str((c.args or {}).get("value", ""))[:200]
+                    text = self.history(value) if value.strip() else ""
+                    text = text or f"no earlier case mentions {value}"
+                    rec = run.evidence.add("case_history", {"value": value}, [], text)
+                    self.log("tool", tool="case_history", args={"value": value}, status="ok", risk="read")
+                    stage.events.append({"kind": "result", "status": "ok", "text": text[:2000]})
+                    messages.append({"role": "tool", "tool_call_id": c.id,
+                                     "content": f"[{rec.id}] case_history {json.dumps({'value': value})}\n{numbered(text)}"})
                     continue
                 if c.name == "handoff":  # checked even when not offered, so the model hears why
                     nxt, err, kept = self.check_handoff(c.args, run, stage, skill)
@@ -383,7 +497,7 @@ class Runner:
                     status, text = "failed", str(exc)
                 if status == "ok":
                     rec = run.evidence.add(c.name, c.args, argv, text)
-                    text = f"[{rec.id}] {c.name} {json.dumps(c.args, ensure_ascii=False)}\n{text}"
+                    text = f"[{rec.id}] {c.name} {json.dumps(c.args, ensure_ascii=False)}\n{numbered(text)}"
                 if status in ("ok", "dry_run", "queued"):  # queued for a person is an answer, not a mistake
                     fails = 0
                 else:
@@ -427,6 +541,7 @@ class Runner:
                  ceiling=sorted(self.quiver.ceiling), reason=self.reason, shadow=run.shadow,
                  versions={n: s.version for n, s in self.quiver.skills.items()})
         skill = self.quiver.skills[self.quiver.entry]
+        self.read_first(run, task)
         try:
             while True:
                 outcome, nxt = self.stage(run, skill, deadline)
@@ -439,9 +554,13 @@ class Runner:
         last = self.skills[run.stages[-1].skill]
         run.review = review(run.final, last, run.evidence, task)
         run.verdict = run.review.verdict
-        if self.verifier is not None and run.verdict and run.evidence.records and not run.scope_violations:
+        path_failed = run.review.walk.checked and not run.review.walk.ok
+        if path_failed and self.verifier is not None:  # high is out of reach: a second model cannot change that
+            run.second_reply = "not taken: the Path does not walk the skill's tree to the verdict"
+        elif self.verifier is not None and run.verdict and run.evidence.records and not run.scope_violations:
             try:
-                run.second_verdict, run.second_reply = second_opinion(self.verifier, task, run.evidence)
+                run.second_verdict, run.second_reply = second_opinion(self.verifier, task, run.evidence,
+                                                                      tree_text(last.body))
                 run.agreement = agreement(run.verdict, run.second_verdict)
             except ModelError as exc:
                 run.second_reply = f"second opinion failed: {exc}"
@@ -451,7 +570,10 @@ class Runner:
         self.log("run_end", skills=run.skills_used(), verdict=run.verdict, confidence=run.confidence,
                  needs_review=run.needs_review, agreement=run.agreement, gaps=run.review.gaps,
                  path=run.review.walk.as_dict(),
-                 scope_violations=run.scope_violations, error=run.error, refused_handoffs=run.refused_handoffs)
+                 scope_violations=run.scope_violations, error=run.error, refused_handoffs=run.refused_handoffs,
+                 tokens_out=run.tokens_out, model_seconds=round(run.model_seconds),
+                 tokens_per_second=round(run.tokens_out / run.model_seconds, 2) if run.model_seconds else None,
+                 recorded=len(run.found), prefetched=len(run.prefetched))
         return run
 
 

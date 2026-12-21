@@ -199,6 +199,50 @@ def flow(body: str) -> dict[str, dict[str, str]]:
     return tree if any(n[0] == "Q" for n in tree) else {}
 
 
+CHECK = re.compile(r"^\s+Check:\s*(.*?)\s*$")
+
+
+def checks(body: str) -> tuple[dict[str, re.Pattern], list[str]]:
+    """({question node: pattern}, problems). `Check: <regex>` under a question says what an evidence line looks like
+    when the answer is yes. Code reads every line the tools returned: a yes with no such line, or a no with one, is a
+    path problem, so two models agreeing on a wrong reading is caught by something that is not a model."""
+    out, problems, node = {}, [], ""
+    for line in body.splitlines():
+        m = NODE.match(line)
+        if m:
+            node = m.group(1)
+            continue
+        if line.strip() and not line[:1].isspace():
+            node = ""
+        c = CHECK.match(line)
+        if not c:
+            continue
+        if not node or node[0] != "Q":
+            problems.append(f"a Check line belongs under a question node (Q), not {node or 'prose'}")
+        elif node in out:
+            problems.append(f"{node} has two Check lines")
+        else:
+            try:
+                out[node] = re.compile(c.group(1), re.I)
+            except re.error as exc:
+                problems.append(f"{node} Check is not a valid pattern: {exc}")
+    return out, problems
+
+
+def tree_text(body: str) -> str:
+    """The decision tree's own lines (nodes and the lines under them), without Respond or Check: what a second model
+    needs to judge by the same standard."""
+    out, inside = [], False
+    for line in body.splitlines():
+        if NODE.match(line):
+            inside = True
+        elif line.strip() and not line[:1].isspace():
+            inside = False
+        if inside and not RESPOND.match(line) and not CHECK.match(line) and line.strip():
+            out.append(line.rstrip())
+    return "\n".join(out)
+
+
 def flow_start(tree: dict[str, dict[str, str]]) -> str:
     """The first question node in the order written, where every walk starts."""
     return next((n for n in tree if n[0] == "Q"), "")
@@ -209,8 +253,8 @@ def flow_problems(body: str) -> list[str]:
     no branch at all, or a node nothing leads to, cannot be walked or checked."""
     tree = flow(body)
     if not tree:
-        return []
-    out = [f"branch to missing node {t}" for t in sorted({t for e in tree.values() for t in e.values()} - set(tree))]
+        return checks(body)[1]
+    out = checks(body)[1] + [f"branch to missing node {t}" for t in sorted({t for e in tree.values() for t in e.values()} - set(tree))]
     for n, edges in tree.items():
         if n[0] == "Q" and not {"yes", "no"} <= set(edges):
             out.append(f"question {n} needs both a yes and a no branch")
