@@ -135,14 +135,27 @@ class CheckpointRefusals(OperatorCase):
     def test_no_skill_twice(self):
         r = self.runner([
             tools(READ),
-            handoff("fruitshell", REVSHELL),
-            handoff("ir-malware-host", REVSHELL, i=1),
-            handoff("fruitshell", REVSHELL, i=2),
+            handoff("ir-malware-host", REVSHELL),
+            handoff("fruitshell", REVSHELL, i=1),
+            handoff("ir-malware-host", REVSHELL, i=2),
             report(),
         ], temperament="medium")
         run = r.run("Investigate wks07_revshell.log.")
-        self.assertEqual(run.skills_used(), ["triage", "fruitshell", "ir-malware-host"])
-        self.assertEqual(run.refused_handoffs, 1)
+        self.assertEqual(run.skills_used(), ["triage", "ir-malware-host", "fruitshell"])
+        [ev] = [e for e in run.stages[-1].events if e["kind"] == "refused"]
+        self.assertIn("already used", ev["text"])
+
+    def test_a_skill_with_a_decision_tree_is_not_left_for_one_without(self):
+        """A 9B did this at once on a clear reverse shell: the tree, and with it high confidence, was gone."""
+        r = self.runner([tools(READ), handoff("fruitshell", REVSHELL), handoff("ir-malware-host", REVSHELL, i=1),
+                         report()], temperament="medium")
+        run = r.run("Investigate wks07_revshell.log.")
+        self.assertEqual(run.skills_used(), ["triage", "fruitshell"])
+        [ev] = [e for e in run.stages[-1].events if e["kind"] == "refused"]
+        self.assertIn("not a skill you can hand off to from here", ev["text"])
+        offered = self.model.seen[2][0][0]["content"].split("# Skills you can hand off to")[1]
+        self.assertIn("- reverse-shell-relay:", offered)
+        self.assertNotIn("ir-malware-host", offered)
 
     def test_handoff_not_offered_in_the_last_stage(self):
         r = self.runner([tools(READ), handoff("fruitshell", REVSHELL), report()],

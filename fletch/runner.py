@@ -161,8 +161,13 @@ class Runner:
 
     # -- prompt --------------------------------------------------------------------------------------------------
     def drawable(self, run: Run) -> list[Skill]:
+        """The skills this stage may hand off to. From a skill with a decision tree, only to another with one: a tree
+        always ends in a verdict (unknown included), so leaving it for a skill without one only gives up the check on
+        the verdict, and with it high confidence and any response."""
         used = set(run.skills_used())
-        return [s for s in self.quiver.skills.values() if s.name not in used and s.kind != "router"]
+        here = self.skills.get(run.stages[-1].skill) if run.stages else None
+        return [s for s in self.quiver.skills.values() if s.name not in used and s.kind != "router"
+                and (s.tree or not (here and here.tree))]
 
     def skipped_skills(self, run: Run, skill: Skill) -> list[str]:
         """The router is reporting by itself although the evidence carries another skill's trigger: name each such
@@ -228,12 +233,13 @@ class Runner:
         if run.wrap_up:
             return None, "the budget is nearly spent: no more handoffs. Write your final report now.", []
         name = str(args.get("next_skill") or "").strip()
-        nxt = self.quiver.skills.get(name)
-        if nxt is None or nxt.kind == "router":
-            options = ", ".join(s.name for s in self.drawable(run)) or "none"
-            return None, f"'{name}' is not a skill you can hand off to. Options: {options}", []
-        if name in run.skills_used():
+        options = {s.name: s for s in self.drawable(run)}
+        nxt = options.get(name)
+        if nxt is None and name in run.skills_used()[1:]:
             return None, f"'{name}' was already used in this run; pick another or write your final report", []
+        if nxt is None:
+            return None, (f"'{name}' is not a skill you can hand off to from here. Options: "
+                          f"{', '.join(options) or 'none; finish with your final report'}"), []
         if not self.can_hand_off(run):
             return None, "no stages left: write your final report now", []
         # every line number in what was sent, whatever shape it came in; one that names no line is left out

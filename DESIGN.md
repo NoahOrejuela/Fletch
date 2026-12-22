@@ -69,7 +69,8 @@ A stage ends in one of two ways:
   lines to carry, all by number. Code checks, in order:
   1. the next skill is in the quiver and not already used in this run (no ping-pong);
   2. the stage budget is not spent;
-  3. the cited line exists in tool output of this run and contains one of the next skill's triggers. No exceptions.
+  3. the cited line exists in tool output of this run and contains one of the next skill's triggers. No exceptions;
+  4. from a skill with a decision tree, the next one has a tree too (0.15).
 
   A failed check comes back to the model as an error it can fix. A passing handoff starts the next stage with a
   **fresh context**: the core rules, the new skill, the task, and the verified evidence ledger. Raw observations stay
