@@ -250,8 +250,8 @@ class Runner:
         refs = [m.group(0) for m in LINE_REF.finditer(json.dumps(args.get("evidence") or []))][:MAX_EVIDENCE]
         lid, num, cited = run.evidence.resolve(str(args.get("cite") or ""))
         if not lid:
-            return None, (f"cite must be the number of the line that calls for {name}, as shown beside it, e.g. E2:L5; "
-                          f"'{str(args.get('cite') or '')[:60]}' is not a line of any output"), []
+            return None, (f"cite: '{str(args.get('cite') or '')[:60]}' is not a line of any output. Give the number of "
+                          f"the line that calls for {name}. There are {run.evidence.ranges()}"), []
         if not nxt.matches(cited):
             return None, (f"cite: {lid}:L{num} contains none of {name}'s triggers ({', '.join(nxt.triggers)}). "
                           "Cite a line that does, or choose another skill."), []

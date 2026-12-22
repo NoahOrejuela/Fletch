@@ -201,10 +201,10 @@ def review(report: str, skill: Skill, store: Store, task: str) -> Review:
         found = [f for f in map(store.resolve, refs) if f[0]]
         if not refs:
             r.gaps.append(f"Evidence bullet {n} cites no line: start it with the record and the L number shown beside "
-                          "the line, e.g. [E2:L5]")
+                          f"the line. There are {store.ranges()}")
         elif not found:
-            r.gaps.append(f"Evidence bullet {n}: {refs[0]} is not a line of that output; use the L number shown beside "
-                          "the line")
+            r.gaps.append(f"Evidence bullet {n}: {refs[0]} is not a line of any output. There are "
+                          f"{store.ranges()}")
         r.cited += [{"id": rid, "line": num, "quote": line} for rid, num, line in found]
         lines |= {norm(line) for _, _, line in found}
     r.corroboration = len(lines)

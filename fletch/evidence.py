@@ -76,5 +76,10 @@ class Store:
             return "", 0, ""
         return rec.id, n, rec.line(n)
 
+    def ranges(self) -> str:
+        """What there is to cite, for a refusal: an example line would be copied, whether it exists or not."""
+        return ", ".join(f"{r.id}:L1 to {r.id}:L{len(r.text.splitlines())}" for r in self.records.values()
+                         if r.text.strip()) or "nothing yet: read the evidence first"
+
     def indicators(self) -> set[str]:
         return {i.lower() for r in self.records.values() if r.intact() for i in IOC.findall(r.text)}

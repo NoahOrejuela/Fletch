@@ -100,7 +100,8 @@ class CheckpointRefusals(OperatorCase):
     def test_cite_must_be_a_line_of_tool_output(self):
         msgs = self.refused(handoff("fruitshell", "E1:L99"), handoff("fruitshell", "E9:L1", i=1),
                             handoff("fruitshell", "powershell.exe TCPClient to 198.51.100.1", i=2))
-        self.assertTrue(all("is not a line of any output" in m and "e.g. E2:L5" in m for m in msgs), msgs)
+        self.assertTrue(all("is not a line of any output" in m and "There are E1:L1 to E1:L5" in m
+                            for m in msgs), msgs)
 
     def test_cite_must_carry_a_trigger_of_the_next_skill(self):
         [msg] = self.refused(handoff("fruitshell", "E1:L4"))  # the proxy note
