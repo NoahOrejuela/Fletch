@@ -29,6 +29,9 @@ class Operator:
         out += config_problems(self)
         if not self.core.strip():
             out.append("core.md is missing or empty")
+        if "record_evidence" in self.core:
+            out.append("core.md: record_evidence was removed in 0.15; take the Evidence and Final report sections from "
+                       "the starter core.md")
         if not any(t.base for t in self.tools.values()):
             out.append("tools.toml: no tool has base = true, so a first stage cannot read any evidence")
         scoped = sorted(n for n, t in self.tools.items() if any(a.get("scope") for a in t.args.values()))

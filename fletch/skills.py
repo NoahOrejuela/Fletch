@@ -92,6 +92,7 @@ def parse(text: str, path: Path) -> Skill:
     except StopIteration:
         raise SkillError(f"{where}: frontmatter is not closed with '---'") from None
     meta: dict = {}
+    removed: list[str] = []
     for n, line in enumerate(lines[1:end], 2):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
@@ -100,7 +101,8 @@ def parse(text: str, path: Path) -> Skill:
             raise SkillError(f"{where}:{n}: expected 'key: value' with no indentation")
         key, raw = m.group(1), m.group(2) or ""
         if key in REMOVED:
-            raise SkillError(f"{where}:{n}: '{key}' was removed in 0.15; {REMOVED[key]}")
+            removed.append(f"{where}:{n}: '{key}' was removed in 0.15; {REMOVED[key]}")
+            continue
         if key not in SCALARS + LISTS:
             raise SkillError(f"{where}:{n}: unknown key '{key}'")
         if key in meta:
@@ -111,6 +113,11 @@ def parse(text: str, path: Path) -> Skill:
         if key in SCALARS and isinstance(value, list):
             raise SkillError(f"{where}:{n}: '{key}' must be a single value")
         meta[key] = value
+    if meta.get("kind") == "method":
+        removed.append(f"{where}: kind = method was removed in 0.15; put what every skill needs in core.md and delete "
+                       "this skill")
+    if removed:
+        raise SkillError("\n".join(removed))
     body = "\n".join(lines[end + 1:]).strip()
     for key in ("name", "description"):
         if not meta.get(key):
@@ -120,8 +127,6 @@ def parse(text: str, path: Path) -> Skill:
     if len(meta["description"]) > MAX_DESCRIPTION:
         raise SkillError(f"{where}: description over {MAX_DESCRIPTION} characters")
     kind = meta.get("kind", "procedure")
-    if kind == "method":
-        raise SkillError(f"{where}: kind = method was removed in 0.15; put what every skill needs in core.md")
     if kind not in KINDS:
         raise SkillError(f"{where}: kind must be one of {', '.join(KINDS)}")
     if not body:
@@ -148,19 +153,28 @@ def parse(text: str, path: Path) -> Skill:
 
 
 def load(directory: str | Path) -> dict[str, Skill]:
-    """Every skills/<name>/SKILL.md. A broken skill stops the load: a run must not start with a silently missing one."""
+    """Every skills/<name>/SKILL.md. A broken skill stops the load, with every broken one named: a run must not start
+    with a silently missing one."""
     out: dict[str, Skill] = {}
+    broken: list[str] = []
     d = Path(directory)
     if not d.is_dir():
         return out
     for sub in sorted(p for p in d.iterdir() if p.is_dir() and not p.is_symlink()):
         f = sub / "SKILL.md"
         if not f.is_file() or f.is_symlink():
-            raise SkillError(f"{sub}: no SKILL.md")
-        skill = parse(f.read_text(encoding="utf-8"), f)
+            broken.append(f"{sub}: no SKILL.md")
+            continue
+        try:
+            skill = parse(f.read_text(encoding="utf-8"), f)
+        except SkillError as exc:
+            broken.append(str(exc))
+            continue
         if skill.name != sub.name:
-            raise SkillError(f"{f}: name '{skill.name}' does not match its folder '{sub.name}'")
+            broken.append(f"{f}: name '{skill.name}' does not match its folder '{sub.name}'")
         out[skill.name] = skill
+    if broken:
+        raise SkillError("\n".join(broken))
     return out
 
 
