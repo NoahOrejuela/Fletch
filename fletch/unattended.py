@@ -45,7 +45,8 @@ from .tools import PLACEHOLDER, Registry, Tool, ToolError
 
 QUEUED = ("[queued for operator approval, not run] Recommend it under Next steps, with why; do not write that it "
           "was done.")
-RULE_KEYS = {"name", "match", "task", "temperament", "quiver", "start", "auto", "max_auto_actions", "dedupe", "pursue"}
+RULE_KEYS = {"name", "match", "task", "temperament", "quiver", "start", "auto", "max_auto_actions", "dedupe", "pursue",
+             "read_first"}
 TOP_KEYS = {"rule", "max_runs_per_hour", "dedupe_minutes", "approval_ttl_minutes", "max_auto_actions_per_hour",
             "model_failures_before_pause", "pause_minutes", "lebel_alerts", "sink", "expire", "lebel_log", "notify",
             "max_pursuits_per_hour"}
@@ -76,6 +77,7 @@ class Rule:
     max_auto_actions: int = 3
     dedupe: list[str] = field(default_factory=list)  # fields that make two alerts the same; default: the whole alert
     pursue: object = None  # pursuit.Pursue: a confident malicious verdict is carried out on its own (pursuit.py)
+    read_first: tuple[str, str] = ("", "")  # (read tool, its file argument): files the task names are read by code
 
 
 @dataclass
@@ -294,6 +296,14 @@ def _rule(op: Operator, r: dict) -> tuple[Rule | None, list[str]]:
     dedupe = r.get("dedupe", [])
     if not isinstance(dedupe, list) or not all(isinstance(d, str) for d in dedupe):
         out.append(f"{where}: dedupe must be a list of alert field names")
+    read_first = ("", "")
+    if "read_first" in r:
+        rf = r["read_first"]
+        tool = op.tools.get(rf.get("tool")) if isinstance(rf, dict) else None
+        if tool is None or tool.risk != "read" or rf.get("arg") not in tool.args or set(rf) - {"tool", "arg"}:
+            out.append(f"{where}: read_first is {{ tool = \"<read tool>\", arg = \"<its file argument>\" }}")
+        else:
+            read_first = (tool.name, rf["arg"])
     pursue = None
     if "pursue" in r:
         from .pursuit import parse
@@ -301,7 +311,8 @@ def _rule(op: Operator, r: dict) -> tuple[Rule | None, list[str]]:
         out += pp
     if out:
         return None, out
-    return Rule(r["name"], r["match"], r["task"], level, list(quiver), start, auto, n, list(dedupe), pursue), []
+    return Rule(r["name"], r["match"], r["task"], level, list(quiver), start, auto, n, list(dedupe), pursue,
+                read_first), []
 
 
 # ---- alerts -------------------------------------------------------------------------------------------------------
@@ -921,6 +932,9 @@ def _handle(op: Operator, st: State, led: dict, cfg: Config, alert_path: Path, o
                         verifier=verifier, context_chars=context_chars)
         runner.case = alert_id
         runner.on_problem = lambda text: notify(op, st, cfg, rule, "problem", {"case": alert_id, "text": text})
+        runner.history = lambda value: cases.history(st.root, value, exclude=alert_id)
+        if rule.read_first[0]:
+            runner.prefetch = [rule.read_first]
         logged = reg.on_call
 
         def on_call(rec: dict) -> None:  # a rule's own action, journaled with its result so release can undo it

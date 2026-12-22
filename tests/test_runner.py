@@ -41,7 +41,7 @@ class TwoStageRun(OperatorCase):
 
         # at low, fruitshell's response tools are outside the ceiling and never offered
         offered = {t["function"]["name"] for t in self.model.seen[2][1]}
-        self.assertEqual(offered, {"read_log", "search_logs", "check_indicator", "handoff"})
+        self.assertEqual(offered, {"read_log", "search_logs", "check_indicator", "handoff", "record_evidence"})
 
         ok, msg = verify(self.state / "audit.jsonl")
         self.assertTrue(ok, msg)

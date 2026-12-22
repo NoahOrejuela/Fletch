@@ -122,8 +122,10 @@ class Confidence(unittest.TestCase):
         self.assertEqual(confidence(self.rev("Path: Q1 yes [E1] -> Q2 missing -> S1"), "agree", "low"),
                          ("medium", False))
 
-    def test_a_skill_without_a_tree_is_judged_as_before(self):
-        self.assertEqual(confidence(self.rev("", "malicious", None), "agree", "medium"), ("high", False))
+    def test_a_skill_without_a_tree_never_reaches_high(self):
+        # two models agreeing is not enough: with no tree there is nothing but models behind the verdict
+        self.assertEqual(confidence(self.rev("", "malicious", None), "agree", "medium"), ("medium", False))
+        self.assertEqual(confidence(self.rev("", "malicious", None), "agree", "high"), ("medium", True))
 
 
 

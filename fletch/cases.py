@@ -311,3 +311,36 @@ def follow(audit: Path, case: str = "", *, out=None, wait: bool = True, poll: fl
         if idle_limit is not None and clock() - idle_since > idle_limit:
             return 0
         sleep(poll)
+
+
+def history(state: Path, value: str, *, exclude: str = "", limit: int = 10) -> str:
+    """Earlier cases whose alert or final report mentions a value, newest first, one line each: what an analyst asks
+    first about an address or a hash. Read from the state folder alone."""
+    state, needle = Path(state), value.strip().lower()
+    if len(needle) < 3:
+        return ""
+    out = []
+    for rec in reversed(listing(state)):
+        cid = rec.get("id", "")
+        if not cid or cid == exclude:
+            continue
+        texts = []
+        result = Path(rec.get("result", ""))
+        if not result.is_file():
+            result = state / "inbox" / "done" / f"{cid}.result.json"
+        with contextlib.suppress(OSError, ValueError):
+            res = json.loads(result.read_text(encoding="utf-8"))
+            run = Path(res.get("record") or "")
+            if not run.is_file():
+                run = state / "runs" / run.name
+            with contextlib.suppress(OSError, ValueError):
+                texts.append(str(json.loads(run.read_text(encoding="utf-8")).get("final", "")))
+        with contextlib.suppress(OSError):
+            texts.append((state / "inbox" / "done" / rec.get("alert", "")).read_text(encoding="utf-8"))
+        if any(needle in t.lower() for t in texts):
+            out.append(f"case {cid} opened {rec.get('opened', '')[:16]} rule {rec.get('rule', '')}: verdict "
+                       f"{rec.get('verdict') or 'none'} at {rec.get('confidence') or '-'} confidence"
+                       + (f", pursuit {rec['pursuit']}" if rec.get("pursuit") else ""))
+        if len(out) >= limit:
+            break
+    return "\n".join(out)

@@ -746,6 +746,8 @@ def _indicator_shaped(tok: str, kind: str, quote: str) -> bool:
         return False
     if kind != "domain":
         return True
+    if re.search(r"\.(?:exe|dll|sys|ps1|psm1|bat|cmd|vbs|js|sh|py|log|txt|json|zip|tmp)$", tok, re.I):
+        return False  # a file name, not a domain
     for m in re.finditer(re.escape(tok), quote, re.I):
         before = quote[m.start() - 1] if m.start() else " "
         after = quote[m.end()] if m.end() < len(quote) else " "

@@ -13,10 +13,12 @@ Q1  Did a shell or interpreter (bash, sh, python, php, nc, gs-netcat) hold a lon
     yes -> Q2    no -> Q4    missing -> U1
 Q2  Is the destination a relay or paste service (gs.thc.org, webhook.site, pastebin.com/raw)?   source: DNS lines
     yes -> M1    no -> Q3    missing -> Q3
+    Check: (?:query|dst|host)=\S*(?:gs\.thc\.org|webhook\.site|pastebin\.com)
 Q3  Is its parent a web server or service process (php-fpm, nginx, java) rather than an admin's ssh session?
     yes -> M1    no -> Q5    missing -> S1
 Q4  Did a server contact a relay or paste service at all?   source: DNS lines
     yes -> S2    no -> B1    missing -> U1
+    Check: (?:query|dst|host)=\S*(?:gs\.thc\.org|webhook\.site|pastebin\.com)
 Q5  Is the destination an approved endpoint for this host in the inventory, used by its listed owner?   source: inventory.log
     yes -> B2    no -> S1    missing -> S1
 M1  malicious: interactive remote access, likely the attacker's foothold. Name the relay and the parent process.

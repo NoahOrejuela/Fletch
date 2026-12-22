@@ -10,6 +10,7 @@ report_sections: [Summary, Evidence, Verdict, Next steps]
 ---
 Q1  Are there several "Failed password" lines from one source address?   source: the auth log
     yes -> Q2    no -> B1    missing -> U1
+    Check: Failed password for (?:invalid user )?\S+ from \S+
 Q2  Did that same source address ever get "Accepted"?   source: search the auth log for the address
     yes -> M1    no -> S1    missing -> S1
 M1  malicious: brute force that succeeded. Quote the failures and the Accepted line; note any sudo after it.

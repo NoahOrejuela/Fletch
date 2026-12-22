@@ -347,6 +347,31 @@ is shown. Everything else, what may happen, in what order, whether it worked, is
 - **Not adopted:** account actions (disable, reset) as pursuit actions; they stay recommendations. A pursuit that
   writes its own tools or asks for new ones; the vetted catalog for confident suspicious verdicts comes later.
 
+## Less writing, more checking (0.14)
+
+On a CPU, a 9B model in the end-to-end runs read prompts at about 30 tokens/s and wrote at about 2.5. A 900-token
+report took six minutes; a report sent back for one wrong Path line took six more. So the model is asked to write
+less, and code checks more.
+
+- **Lines by number.** Tool output is shown with numbered lines; the model cites `E2:L5` in handoffs, Evidence and
+  the Path, and code looks the line up. This also closes the class of bug where a retyped quote was cut or changed
+  (a log line quoted whole, with quotes of its own). Quotes still work. Carried lines are shown cut to 90 characters:
+  their number is what counts, and a model copies what it is shown.
+- **record_evidence.** Lines kept as they are found become the report's Evidence and travel with a handoff.
+- **Section repairs.** A report sent back is fixed by sending only the sections that change; the rest is laid back.
+- **read_first.** Files the task names are read by code before the first turn, and shown in every stage.
+- **Check: patterns.** A question can say what its yes looks like in the evidence; code holds the answer against
+  every line returned. Both models called the benign twin malicious in the 0.13 run; only the path check stood.
+  This gives that check something that is not a model's reading.
+- **Second opinion.** It sees the skill's tree as well as the raw evidence, and is not asked when the path has
+  already failed (high confidence is then out of reach).
+- **No tree, no high.** A skill without a decision tree tops out at medium confidence. In the 0.14 end-to-end run the
+  benign twin was routed to ir-malware-host (no tree): both models said malicious and it reached high, with no path
+  check or `Check:` pattern to stand against them. High now always has code-checked reasoning behind it, so the
+  pursuit gate and any `review_below = "high"` setting rest on more than two models' agreement.
+- **case_history.** In unattended runs, earlier cases that mention a value, with their verdicts.
+- **Speed in the record.** `run_end` logs tokens written, model seconds and tokens per second.
+
 ## Roadmap
 
 | PR | Contents |
@@ -367,6 +392,7 @@ is shown. Everything else, what may happen, in what order, whether it worked, is
 | next | Per-framework skills from each framework's source-code signals (home folders, config keys, process trees), with bench scenarios built from the project's test captures and benign data. |
 | 0.4 | Improver: reflective, itemized edits to skill notes, gated on training scenarios, held-out test split, rejected-edit buffer, leak checks, revert. |
 | 7 | Plugins and skill packs from GitHub, MCP over stdio. Optional OS sandbox per tool (bubblewrap). |
-| 0.13 (this) | Pursuit: the gate, scope, preserve, contain, verify, the eleven-step action pipeline, a second-key model, caps and drift, rechecks for returned activity; the case journal with crash recovery, `case release` and `show --plan`; rule actions journaled; `case rehearse`; `report_problem` in unattended runs; attach a second alert to an open case; doctor reminders. |
+| 0.14 (this) | Lines cited by number, `record_evidence`, section repairs, `read_first`, `Check:` patterns on questions, tree-aware second opinion skipped when the path fails, `case_history`, speed in `run_end`. |
+| 0.13 | Pursuit: the gate, scope, preserve, contain, verify, the eleven-step action pipeline, a second-key model, caps and drift, rechecks for returned activity; the case journal with crash recovery, `case release` and `show --plan`; rule actions journaled; `case rehearse`; `report_problem` in unattended runs; attach a second alert to an open case; doctor reminders. |
 | next | Escalation and a vetted tool catalog for confident suspicious verdicts. |
 | later | Model tier per stage (a small model for triage, a larger one for procedures); resume a run from its last handoff; fenced-JSON text tool protocol; `doctor`. |

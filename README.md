@@ -17,7 +17,7 @@ A skill-based harness for **defensive security work on self-hosted models** (GLM
 behind an OpenAI-compatible server), built around a quiver of skills: each skill is one folder holding one
 procedure, and a small core decides which skills a run may draw and enforces every boundary in code.
 
-Standard-library Python 3.11+, no dependencies. Status: **0.13.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
+Standard-library Python 3.11+, no dependencies. Status: **0.14.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
 code, a bench, an improver, an incident report builder with framework fingerprinting, and Lebel decoys with forensic
 telemetry, unattended mode, and pursuit of confident malicious verdicts. Beacon and plugins come in later releases (see [DESIGN.md](DESIGN.md)).
 
@@ -404,19 +404,26 @@ with the previous version kept for `--revert`. History is in `state/improve/hist
    may draw, and so which tools can ever exist in it. Nothing during the run widens that.
 2. **Stages, one skill each.** The first stage is the router skill (`triage`): it reads the evidence and picks a
    procedure. Inside a stage the prompt and tool list never change.
-3. **Checkpoint draws.** To move to another skill the model calls `handoff`. Code checks that the skill is in the
-   quiver and unused, that every evidence quote appears verbatim in tool output, and that the cited line contains
-   one of the next skill's triggers. A stalled stage may hand off to its skill's `fallback` without a citation.
-4. **Fresh context per stage.** The next stage starts from the core rules, the new skill, the task and the verified
-   evidence ledger.
-5. **Final report, checked by code.** Any stage ends the run by replying without a tool call. Every Evidence bullet
-   must name a record (`[E2]`) and quote text inside it; a malicious verdict needs two independent lines (per
-   skill); indicators must come from tool output; the skill's sections must be there. Where the skill is a decision
-   tree, the report ends with its path (`Path: Q1 yes [E2] -> Q2 no -> S1`): code walks it through the tree, checks
-   that every positive answer names a quoted record, and that the verdict is the end node's. The model gets one turn
-   to fix what is listed.
-6. **Confidence.** High when the report is verified, its path walks the skill's tree to the verdict with no missing
-   source on the way, and a second model, given only the raw evidence, agrees; medium when verified alone; low
+3. **Lines by number.** Every tool output is shown with its record id and numbered lines, and the model cites a line
+   as `E2:L5` rather than copying it out: a model served on a CPU reads about ten times faster than it writes. It can
+   keep lines as it finds them with `record_evidence`; recorded lines become the report's Evidence and travel with a
+   handoff. Files the task names can be read by code before the first turn (`read_first` on an unattended rule).
+4. **Checkpoint draws.** To move to another skill the model calls `handoff`, citing the line that calls for it.
+   Code checks that the skill is in the quiver and unused, that every carried line exists, and that the cited line
+   contains one of the next skill's triggers. A stalled stage may hand off to its skill's `fallback` without one.
+5. **Fresh context per stage.** The next stage starts from the core rules, the new skill, the task, the files read
+   for it and the verified evidence ledger.
+6. **Final report, checked by code.** Any stage ends the run by replying without a tool call. Every Evidence bullet
+   must cite a line (`[E2:L5]`) or name a record and quote text inside it; a malicious verdict needs two independent
+   lines (per skill); indicators must come from tool output; the skill's sections must be there. Where the skill is
+   a decision tree, the report ends with its path (`Path: Q1 yes [E2:L5] -> Q2 no -> S1`): code walks it through the
+   tree, checks that every positive answer names a cited record, that the verdict is the end node's, and that each
+   question with a `Check:` pattern was answered as the evidence shows. The model gets one turn to fix what is
+   listed, and writes only the sections that change: the rest of its report is kept.
+7. **Confidence.** High when the report is verified, its path walks the skill's tree to the verdict with no missing
+   source on the way, and a second model, given only the raw evidence and the skill's tree, agrees (when the path
+   fails, high is out of reach and the second model is not asked). A skill with no decision tree tops out at medium:
+   two models can agree on a wrong reading, and without a tree nothing but models stands behind the verdict; medium when verified alone; low
    otherwise. Low confidence, a path that does not reach the verdict, any disagreement and any scope violation are
    flagged for human review.
 
@@ -474,10 +481,20 @@ M1  malicious: a relay to a third party ...
     Respond: block_destination(host=target, address=destination), isolate_host(host=target)
 ```
 
+A question can say what its yes looks like in the evidence, as a pattern:
+
+```
+Q1  Did powershell.exe hold a long-lived outbound connection ...?
+    yes -> Q2    no -> Q3    missing -> U1
+    Check: Sysmon EventID=3 NetworkConnect Image="[^"]*(?:powershell|pwsh)\.exe"
+```
+
+Code holds it against every line the tools returned: a yes with no matching line, or a no with one, is a path
+problem. Two models can agree on a wrong reading; a pattern does not. Keep checks to facts a log line settles.
+
 Roles are `target`, `source`, `destination`, `account` and `hash`. Lint checks that each tool is in the skill's
 `tools`, is a change or probe with an `undo` and a `verify`, and that every required argument is mapped to a role
-whose kind fits the argument's `kind`. Nothing acts on these lines yet; they are what pursuit (0.14) will carry out,
-and only with values found in verified evidence.
+whose kind fits the argument's `kind`. Pursuit carries them out, only with values found in verified evidence.
 
 ## Responsible use
 

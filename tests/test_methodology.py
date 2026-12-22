@@ -123,9 +123,9 @@ class SecondOpinion(OperatorCase):
         r = self.runner([tools(READ), report(), report()], verifier=verifier)  # the second: after the routing nudge
         return r.run(TASK), verifier
 
-    def test_agreement_raises_confidence(self):
-        run, verifier = self.run_with("malicious")
-        self.assertEqual((run.agreement, run.confidence, run.needs_review), ("agree", "high", False))
+    def test_agreement_alone_does_not_make_a_verdict_without_a_tree_high(self):
+        run, verifier = self.run_with("malicious")  # the report ends in triage, which has no decision tree
+        self.assertEqual((run.agreement, run.confidence, run.needs_review), ("agree", "medium", False))
         sent = json.dumps(verifier.seen[0][0])
         self.assertIn("[E1] read_log", sent)
         self.assertNotIn("the script opens a raw TCP shell", sent)  # never the first model's report

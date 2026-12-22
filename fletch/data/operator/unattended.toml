@@ -69,6 +69,7 @@ match = { source = "edr", severity = { min = 8 } }
 task = "The EDR raised a severity {severity} alert on {host}: {title}. Triage it with the logs it names ({logs}) and the asset inventory inventory.log."
 temperament = "high"
 dedupe = ["host", "title"]
+read_first = { tool = "read_log", arg = "file" }   # files the task names are read before the first model turn
 [rule.pursue]
 host_field = "host"               # the alert field naming the host; it must be in scope.toml
 preserve = ["collect_triage"]     # run on every target before anything disruptive

