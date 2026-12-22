@@ -15,13 +15,15 @@ one announced and waiting out its notice. `fletch case resume ID` lifts it. stat
 from __future__ import annotations
 
 import contextlib
-import datetime
 import json
 import os
 import re
 import sys
 import time
 from pathlib import Path
+
+from .audit import verify
+from .state import iso, write_json
 
 CASE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 ARGS_CHARS = 140
@@ -44,25 +46,19 @@ def check_id(case: str) -> str:
     return case
 
 
-def _write(path: Path, data: dict) -> None:
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
-    os.replace(tmp, path)
-
-
 def start(state: Path, case: str, **fields) -> dict:
     """Open (or reopen, after a crash) a case's record."""
     path = case_dir(state) / f"{check_id(case)}.json"
-    rec = read(state, case) or {"id": case, "opened": _iso(time.time())}
+    rec = read(state, case) or {"id": case, "opened": iso(time.time())}
     rec.update(fields, status="running", runs=rec.get("runs", 0) + 1)
-    _write(path, rec)
+    write_json(path, rec)
     return rec
 
 
 def finish(state: Path, case: str, **fields) -> None:
     rec = read(state, case) or {"id": case}
-    rec.update(fields, closed=_iso(time.time()))
-    _write(case_dir(state) / f"{check_id(case)}.json", rec)
+    rec.update(fields, closed=iso(time.time()))
+    write_json(case_dir(state) / f"{check_id(case)}.json", rec)
 
 
 def read(state: Path, case: str) -> dict | None:
@@ -97,7 +93,7 @@ def hold(state: Path, case: str, who: str = "") -> None:
     if read(state, case) is None:
         raise CaseError(f"no case '{case}' (see `fletch case list`)")
     _hold_path(state, case).write_text(f"{who or os.environ.get('USER') or os.environ.get('USERNAME') or 'operator'} "
-                                       f"{_iso(time.time())}\n", encoding="utf-8")
+                                       f"{iso(time.time())}\n", encoding="utf-8")
 
 
 def resume(state: Path, case: str) -> bool:
@@ -109,10 +105,6 @@ def resume(state: Path, case: str) -> bool:
 
 
 # ---- narration ------------------------------------------------------------------------------------------------------
-
-def _iso(t: float) -> str:
-    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(timespec="seconds")
-
 
 def _args(args) -> str:
     if not isinstance(args, dict) or not args:
@@ -289,7 +281,6 @@ def follow(audit: Path, case: str = "", *, out=None, wait: bool = True, poll: fl
     stop_when_done is False). Without: every case. The chain is checked first, so a reader knows the record it is
     following has not been edited."""
     out = out or sys.stdout
-    from .audit import verify
     if Path(audit).exists():
         ok, msg = verify(audit)
         if not ok:

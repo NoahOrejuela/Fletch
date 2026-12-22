@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from fletch import cases, config
+from fletch import notify
 from fletch import unattended as u
 from fletch.model import Reply, call
 from fletch.tools import ConfigError, parse_tool
@@ -134,7 +135,7 @@ class Notices(Unattended):
     def run_with(self, clock, script):
         self.scripts = [script]
         self.alert()
-        with mock.patch.object(u, "_clock", clock.clock), mock.patch.object(u, "_sleep", clock.sleep):
+        with mock.patch.object(notify, "clock", clock.clock), mock.patch.object(notify, "sleep", clock.sleep):
             self.watch()
         return self.result("a1")
 

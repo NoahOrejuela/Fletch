@@ -10,6 +10,7 @@ from unittest import mock
 
 from fletch import cases, pursuit
 from fletch import journal as J
+from fletch import notify
 from fletch import unattended as u
 from fletch.audit import Audit, verify
 from fletch.evidence import Store
@@ -202,7 +203,7 @@ class Order(Base):
         for name, disruptive in (("block_destination", True), ("isolate_host", False)):  # by the model, by code
             op.tools[name] = dataclasses.replace(op.tools[name], disruptive=disruptive)
         make, ver = self.models()
-        with mock.patch.object(u, "_clock", self.clock.clock), mock.patch.object(u, "_sleep", self.clock.sleep):
+        with mock.patch.object(notify, "clock", self.clock.clock), mock.patch.object(notify, "sleep", self.clock.sleep):
             u.watch_once(op, self.state, make, ver)
         ran = [e["id"] for e in self.case().events if e["event"] == "action" and e.get("state") == "started"]
         self.assertEqual([self.case().actions[i].tool for i in ran], ["isolate_host", "block_destination"])

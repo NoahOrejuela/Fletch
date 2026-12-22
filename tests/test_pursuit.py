@@ -10,7 +10,9 @@ from unittest import mock
 from fletch import cases, config, doctor
 from fletch import journal as J
 from fletch import pursuit
+from fletch import notify
 from fletch import unattended as u
+from fletch.rules import config_problems
 from fletch.model import ModelError, Reply, ScriptedModel, call
 
 from helpers import OperatorCase, report, tools
@@ -83,7 +85,7 @@ class Base(OperatorCase):
 
     def watch(self, **kw):
         make, ver = kw.pop("models", None) or self.models()
-        with mock.patch.object(u, "_clock", self.clock.clock), mock.patch.object(u, "_sleep", self.clock.sleep):
+        with mock.patch.object(notify, "clock", self.clock.clock), mock.patch.object(notify, "sleep", self.clock.sleep):
             return u.watch_once(self.op(), self.state, make, ver, **kw)
 
     def case(self, name="a1"):
@@ -336,7 +338,7 @@ class Problems(Base):
 
     def test_config_mistakes_are_named(self):
         self.configure(pursue='order = "sideways"\nmax_changes = -1\nbogus = 1')
-        problems = "\n".join(u.config_problems(config.load(self.root)))
+        problems = "\n".join(config_problems(config.load(self.root)))
         for want in ("order was removed in 0.15", "max_changes must be", "unknown setting(s) ['bogus']"):
             self.assertIn(want, problems)
 

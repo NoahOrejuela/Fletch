@@ -7,6 +7,7 @@ from unittest import mock
 
 from fletch import cases, config
 from fletch import unattended as u
+from fletch.rules import config_problems
 from fletch.evidence import Store, numbered
 from fletch.model import Reply, ScriptedModel, call
 from fletch.review import merge_report, review
@@ -156,7 +157,7 @@ read_first = { tool = "read_log", arg = "file" }
                                                        "logs": "wks07_revshell.log"}))
         m = ScriptedModel([tools(call("case_history", 0, value="203.0.113.66")), report(LEAN.replace("E2:L1", "E2:L5"))])
         op = config.load(self.root)
-        self.assertEqual(u.config_problems(op), [])
+        self.assertEqual(config_problems(op), [])
         u.watch_once(op, self.state, lambda: m)
         first = m.seen[0][0][1]["content"]
         self.assertIn("Already read for you", first)
@@ -169,7 +170,7 @@ read_first = { tool = "read_log", arg = "file" }
     def test_a_bad_read_first_is_named(self):
         (self.root / "unattended.toml").write_text((self.root / "unattended.toml").read_text().replace(
             'read_first = { tool = "read_log", arg = "file" }', 'read_first = { tool = "block_destination", arg = "host" }'))
-        self.assertTrue(any("read_first is" in p for p in u.config_problems(config.load(self.root))))
+        self.assertTrue(any("read_first is" in p for p in config_problems(config.load(self.root))))
 
 
 if __name__ == "__main__":

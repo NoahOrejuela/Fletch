@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 
 from . import __version__, audit, config, preflight
@@ -194,11 +195,9 @@ def cmd_run(a) -> int:
 def cmd_watch(a) -> int:
     """Unattended mode: handle the inbox, then wait and do it again. The operator folder is read again every pass, so
     a rule edit applies at once; an edit with a mistake pauses the watcher with the problem, it does not stop it."""
-    import time
-
     from . import unattended as u
     op = config.load(a.operator)
-    problems = op.problems() or u.config_problems(op)
+    problems = op.problems()
     if problems or not (Path(op.root) / "unattended.toml").is_file():
         for p_ in problems or ["no unattended.toml in the operator folder: copy the example from `fletch init`"]:
             print(f"problem: {p_}", file=sys.stderr)
@@ -211,7 +210,7 @@ def cmd_watch(a) -> int:
     while True:
         try:
             op = config.load(a.operator)
-            if (problems := op.problems() or u.config_problems(op)):
+            if (problems := op.problems()):
                 print("paused, the operator folder has problems: " + "; ".join(problems), file=sys.stderr)
             else:
                 out = u.watch_once(op, Path(a.state), Model, verifier, context_chars=a.context_chars,
@@ -236,7 +235,7 @@ def cmd_queue(a) -> int:
     if a.action == "list":
         shown = [q for q in items if a.all or q.get("status") == "pending"]
         for q in shown:
-            left = (q.get("expires", 0) - u.now()) / 60
+            left = (q.get("expires", 0) - time.time()) / 60
             when = f"{left:.0f} min left" if q.get("status") == "pending" and left > 0 else q.get("status")
             print(f"{q['id']}  {q['tool']} {json.dumps(q['args'], ensure_ascii=False)}  [{when}]  alert {q.get('alert')}"
                   f" (rule {q.get('rule')}): {q.get('why_queued')}")
@@ -367,7 +366,7 @@ def _rehearse(a) -> int:
         print(f"rehearse needs an alert JSON file: {a.case}", file=sys.stderr)
         return 2
     op = config.load(a.operator)
-    if (problems := op.problems() or u.config_problems(op)):
+    if (problems := op.problems()):
         for p_ in problems:
             print(f"problem: {p_}", file=sys.stderr)
         return 2

@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import datetime
 import json
-import re
 import shutil
 from collections import Counter
 from dataclasses import asdict, dataclass, field

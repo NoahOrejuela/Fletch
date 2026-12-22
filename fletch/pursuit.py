@@ -36,115 +36,29 @@ import json
 import re
 import time
 import uuid
-from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import cases
 from . import journal as J
+from . import notify as N
 from .model import ModelError, split_thinking
 from .provenance import find, tokens
 from .review import CORE_SECTIONS, split_sections
+from .rules import Pursue, field_of, fingerprint, fits
+from .runner import PROBLEM_TOOL
 from .scope import ScopeViolation, protected, self_assets
+from .state import Lock, State, enqueue, recent
 from .tools import Registry, ToolError
 
-KEYS = {"host_field", "auto", "preserve", "scope", "sources", "max_changes",
-        "max_hosts_isolated", "max_minutes", "remind_after_hours", "recheck_minutes", "rechecks", "bounds"}
-REMOVED = {"order": "evidence is always preserved before containment", "second_key": "every action needs the second key"}
 REFUSALS_BEFORE_PAUSE = 2
 INDICATOR_KINDS = ("ip", "domain", "hash")
 MAX_INDICATORS = 8
 MAX_TARGETS = 5
 OUTPUT_CHARS = 1500
-PROBLEM_TOOL = {"type": "function", "function": {
-    "name": "report_problem",
-    "description": "Tell the operator about something that stops you or looks wrong: a missing file, a failing tool, "
-                   "evidence that contradicts the plan. It is read by a person; it changes nothing.",
-    "parameters": {"type": "object", "properties": {"problem": {"type": "string", "description": "what is wrong"}},
-                   "required": ["problem"]}}}
 
 
 class PursuitError(ValueError):
     """A case that cannot be released or resumed. Written for the operator."""
-
-
-@dataclass
-class Pursue:
-    host_field: str
-    auto: bool = True  # false: every action is planned and checked, then queued for a person instead of run
-    preserve: list[str] = field(default_factory=list)  # read or probe tools taking `host`, run on every target first
-    scope: str = "host"  # or fleet: other in-scope hosts an indicator reached are pursued too
-    sources: list[dict] = field(default_factory=list)  # {tool, args, value}: where indicators are searched
-    max_changes: int = 5
-    max_hosts_isolated: int = 1
-    max_minutes: float = 30
-    remind_after_hours: float = 8
-    recheck_minutes: float = 15
-    rechecks: int = 2
-    bounds: dict = field(default_factory=dict)  # tool -> {argument: bound}, as a rule's auto bounds (fits())
-
-
-def parse(op, where: str, raw, temperament: str) -> tuple[Pursue | None, list[str]]:
-    if not isinstance(raw, dict):
-        return None, [f"{where}: pursue is a table, e.g. pursue = {{ host_field = \"agent.name\" }}"]
-    out = [f"{where}: {k} was removed in 0.15 ({why}); delete the line" for k, why in REMOVED.items() if k in raw]
-    if (unknown := set(raw) - KEYS - set(REMOVED)):
-        out.append(f"{where}: unknown setting(s) {sorted(unknown)}")
-    if not isinstance(raw.get("host_field"), str) or not raw.get("host_field"):
-        out.append(f"{where}: host_field names the alert field holding the host, e.g. \"agent.name\"")
-    p = Pursue(str(raw.get("host_field", "")))
-    for k in ("max_changes", "max_hosts_isolated", "rechecks"):
-        v = raw.get(k, getattr(p, k))
-        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
-            out.append(f"{where}: {k} must be a whole number, 0 or more")
-        else:
-            setattr(p, k, v)
-    for k in ("max_minutes", "remind_after_hours", "recheck_minutes"):
-        v = raw.get(k, getattr(p, k))
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
-            out.append(f"{where}: {k} must be a number above zero")
-        else:
-            setattr(p, k, float(v))
-    p.scope = raw.get("scope", p.scope)
-    if p.scope not in ("host", "fleet"):
-        out.append(f"{where}: scope is \"host\" or \"fleet\"")
-    if not isinstance(raw.get("auto", True), bool):
-        out.append(f"{where}: auto must be true or false")
-    p.auto = bool(raw.get("auto", True))
-    level = op.levels.get(temperament)
-    for name in raw.get("preserve", []) if isinstance(raw.get("preserve", []), list) else [None]:
-        tool = op.tools.get(name) if isinstance(name, str) else None
-        if tool is None:
-            out.append(f"{where}: preserve lists tools in tools.toml; '{name}' is not one")
-        elif tool.risk == "change" or "host" not in tool.args:
-            out.append(f"{where}: preserve tool '{name}' must be read or probe and take a `host` argument")
-        elif level is not None and tool.risk not in level.allow:
-            out.append(f"{where}: preserve tool '{name}' ({tool.risk}) is not allowed at temperament {temperament}")
-        else:
-            p.preserve.append(name)
-    for s in raw.get("sources", []) if isinstance(raw.get("sources", []), list) else [None]:
-        tool = op.tools.get(s.get("tool")) if isinstance(s, dict) else None
-        if tool is None or tool.risk != "read" or set(s) - {"tool", "args", "value"} \
-                or s.get("value") not in tool.args or not isinstance(s.get("args", {}), dict) \
-                or set(s.get("args", {})) - set(tool.args):
-            out.append(f"{where}: each source is {{ tool = \"<read tool>\", args = {{...}}, value = \"<the argument "
-                       "that gets the indicator>\" }}")
-        else:
-            p.sources.append({"tool": tool.name, "args": dict(s.get("args", {})), "value": s["value"]})
-    from .unattended import _bound_problems
-    bounds = raw.get("bounds", {})
-    for tool_name, args in bounds.items() if isinstance(bounds, dict) else [(None, None)]:
-        tool = op.tools.get(tool_name) if isinstance(tool_name, str) else None
-        if tool is None or not isinstance(args, dict):
-            out.append(f"{where}: bounds is {{ <tool> = {{ <argument> = <bound> }} }}; '{tool_name}' is not a tool")
-            continue
-        for arg, want in args.items():
-            if arg not in tool.args:
-                out.append(f"{where}: bounds.{tool_name}: {tool_name} has no argument '{arg}'")
-            out += _bound_problems(f"{where}: bounds.{tool_name}.{arg}", want)
-        p.bounds[tool_name] = dict(args)
-    if level is not None and "change" not in level.allow:
-        out.append(f"{where}: temperament {temperament} allows no changes, so a pursuit could never contain anything")
-    return (None if out else p), out
 
 
 # ---- the gate --------------------------------------------------------------------------------------------------------
@@ -155,7 +69,6 @@ def _name(model) -> str:
 
 def gate(op, st, cfg, rule, case: str, alert: dict, run, model, verifier, led) -> tuple[dict | None, str]:
     """(plan, '') when the pursuit may start, else (None, why). Six conditions, in order."""
-    from .unattended import field_of, fingerprint, _recent, now
     p: Pursue | None = rule.pursue
     if p is None:
         return None, "the rule has no pursue table"
@@ -180,7 +93,7 @@ def gate(op, st, cfg, rule, case: str, alert: dict, run, model, verifier, led) -
         return None, "the case is held"
     if run.scope_violations:
         return None, "the run named an asset outside the scope"
-    if len(_recent(led.get("pursuits", []), 3600, now())) >= cfg.max_pursuits_per_hour:
+    if len(recent(led.get("pursuits", []), 3600)) >= cfg.max_pursuits_per_hour:
         return None, f"the hourly budget of {cfg.max_pursuits_per_hour} pursuit(s) is used"
     host = field_of(alert, p.host_field)
     if not isinstance(host, str) or not host.strip():
@@ -245,8 +158,7 @@ class Pursuit:
         return Pursue(**self.plan["pursue"])
 
     def notify(self, event: str, body: dict) -> None:
-        from .unattended import notify
-        notify(self.op, self.st, self.cfg, self.rule, event, {"case": self.case, **body})
+        N.notify(self.op, self.st, self.cfg, self.rule, event, {"case": self.case, **body})
 
     def pause(self, why: str) -> str:
         self.j("paused", why=why)
@@ -264,8 +176,7 @@ class Pursuit:
 
     # -- start, resume ---------------------------------------------------------------------------------------------
     def open(self, plan: dict, led: dict) -> None:
-        from .unattended import now, _recent
-        led["pursuits"] = _recent(led.get("pursuits", []), 3600, now()) + [now()]
+        led["pursuits"] = recent(led.get("pursuits", []), 3600) + [time.time()]
         self.j("open", **plan, rehearsal=self.rehearse)
         self.note("pursue_open", host=plan["host"], skill=plan["skill"], end=plan["end"],
                   actions=[a["tool"] for a in plan["actions"]], auto=plan["pursue"]["auto"],
@@ -416,7 +327,6 @@ class Pursuit:
         """Ask the model for one action's arguments; checks failing go back to it with the reason, twice at most."""
         tool = self.op.tools[w["tool"]]
         roles = {arg: role for arg, role in w["roles"].items() if role != "target"}
-        from .unattended import fits
         bounded = dict(self.bounds(tool.name))
         cand = {arg: sorted(tok for tok in {tok for _, q in self.plan["quotes"]
                                             for tok in tokens(q, tool.args[arg].get("kind", ""))} - set(self.targets)
@@ -498,7 +408,6 @@ class Pursuit:
 
     def pipeline(self, w: dict, args: dict) -> tuple[str, str]:
         """The eleven checks, then the action, then its verify check. Returns (status, text)."""
-        from .unattended import fingerprint, fits, _notice, _enqueue, now
         tool, p, st = self.op.tools[w["tool"]], self.p, self.st
         # 1. the kill switch and holds
         if st.stop.exists():
@@ -562,7 +471,7 @@ class Pursuit:
                 "undo": tool.undo, "provenance": prov, "temperament": self.plan["temperament"]}
         self.note("pursue_check", what=f"{tool.name} {cases._args(args)}", ok=True, why="every check passed")
         if not p.auto and not self.rehearse:  # planned and checked; a person runs it
-            qid = _enqueue(st, {"expires": now() + self.cfg.approval_ttl_minutes * 60, "tool": tool.name, "args": args,
+            qid = enqueue(st, {"expires": time.time() + self.cfg.approval_ttl_minutes * 60, "tool": tool.name, "args": args,
                                 "risk": tool.risk, "why_queued": "pursue auto = false", "rule": self.plan["rule"],
                                 "alert": self.case, "temperament": self.plan["temperament"],
                                 "fingerprint": self.plan["fingerprint"]})
@@ -574,7 +483,7 @@ class Pursuit:
         self.j("action", **base, state="approved")
         # 10. announced, with time to hold it
         if tool.notice > 0 and not self.rehearse:
-            if (why := _notice(st, self.cfg, self.op, self.rule, self.case, tool, args)):
+            if (why := N.wait_out_notice(st, self.cfg, self.op, self.rule, self.case, tool, args)):
                 self.j("action", id=aid, state="refused", result=f"held during its notice: {why}")
                 st.log("held", case=self.case, tool=tool.name, args=args, why=why)
                 return "paused", self.pause(why)
@@ -594,8 +503,7 @@ class Pursuit:
         while time_left > 0:  # settle, still listening for STOP: a person stopping it now should not wait
             if st.stop.exists():
                 break
-            from .unattended import _sleep
-            _sleep(min(0.5, time_left))
+            N.sleep(min(0.5, time_left))
             time_left -= 0.5
         ran, (ok, text) = text, self.check(tool.name, args)  # checked even when the tool failed: a script that ran
         state = ("verified" if ok and status == "ok" else      # out of time may still have done its work
@@ -750,7 +658,6 @@ def _aid() -> str:
 
 def release(op, state: Path, case: str, *, only: str = "", who: str = "operator", cfg=None) -> list[str]:
     """Undo what a case did, newest first, each undo checked. Rule `auto` actions of the run are included."""
-    from .unattended import Lock, State
     st = State(state)
     c = J.replay(st.root, case)
     todo = sorted((a for a in c.in_effect() if not only or a.id == only), key=lambda a: a.done_at, reverse=True)

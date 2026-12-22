@@ -21,7 +21,6 @@ from .audit import Audit
 from .evidence import IOC, LINE_REF, Store, numbered
 from .model import Call, ModelError, Reply
 from .policy import Quiver
-from .pursuit import PROBLEM_TOOL
 from .review import (Review, agreement, confidence, gaps_note, merge_report, report_names, review, second_opinion)
 from .scope import ScopeViolation
 from .skills import Skill, render
@@ -52,6 +51,12 @@ HISTORY = {"type": "function", "function": {
     "description": "Earlier cases that mention an address, domain, hash, host or account, with their verdicts.",
     "parameters": {"type": "object", "required": ["value"], "properties": {
         "value": {"type": "string", "description": "the indicator, copied from tool output"}}}}}
+PROBLEM_TOOL = {"type": "function", "function": {
+    "name": "report_problem",
+    "description": "Tell the operator about something that stops you or looks wrong: a missing file, a failing tool, "
+                   "evidence that contradicts the plan. It is read by a person; it changes nothing.",
+    "parameters": {"type": "object", "properties": {"problem": {"type": "string", "description": "what is wrong"}},
+                   "required": ["problem"]}}}
 SHORT = 90  # a carried line is shown this long: its number is what counts, and a model copies what it is shown
 
 

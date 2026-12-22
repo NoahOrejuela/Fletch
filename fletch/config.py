@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import skills as sk
 from .policy import Temperament, load_temperaments
+from .rules import config_problems
 from .scope import Scope, load_scope
 from .tools import Tool, load_tools
 
@@ -25,7 +26,6 @@ class Operator:
 
     def problems(self) -> list[str]:
         out = sk.lint(self.skills, self.tools, self.level_names())
-        from .unattended import config_problems  # here, not at the top: unattended imports this module
         out += config_problems(self)
         if not self.core.strip():
             out.append("core.md is missing or empty")

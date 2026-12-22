@@ -7,6 +7,7 @@ import shutil
 import socket
 import sys
 import sysconfig
+import time
 from pathlib import Path
 
 from . import __version__, config, preflight
@@ -100,7 +101,7 @@ def _unattended_checks(root: Path, state: Path) -> list[Check]:
         out.append(Check("info", "unattended: the watcher has not run yet", "fletch watch (or fletch watch --once from "
                                                                           "cron or Task Scheduler)"))
     else:
-        age, every = u.now() - float(beat.get("t", 0)), float(beat.get("every") or 0)
+        age, every = time.time() - float(beat.get("t", 0)), float(beat.get("every") or 0)
         late = every and age > max(3 * every, 120)
         out.append(Check("warn" if late else "ok",
                          f"unattended: last pass {age / 60:.0f} min ago" + (f" (it runs every {every:g}s)" if every else ""),
@@ -113,7 +114,7 @@ def _unattended_checks(root: Path, state: Path) -> list[Check]:
     if holds:
         out.append(Check("warn", f"unattended: case(s) on hold, their autonomous actions queued: {', '.join(holds[:5])}",
                          f"fletch case resume {holds[0]}"))
-    pending = [q for q in u.queue_list(state) if q.get("status") == "pending" and q.get("expires", 0) > u.now()]
+    pending = [q for q in u.queue_list(state) if q.get("status") == "pending" and q.get("expires", 0) > time.time()]
     if pending:
         out.append(Check("warn", f"unattended: {len(pending)} action(s) waiting for approval", "fletch queue list"))
     failed = sorted((state / "inbox" / "failed").glob("*.error.txt")) if (state / "inbox" / "failed").is_dir() else []
@@ -135,9 +136,6 @@ def _unattended_checks(root: Path, state: Path) -> list[Check]:
 
 def _pursuit_checks(root: Path, state: Path) -> list[Check]:
     """Pursuits: is the second key a different model, and is anything paused or still contained."""
-    import os
-    import time
-
     from . import journal
     out = []
     try:

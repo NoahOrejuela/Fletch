@@ -14,7 +14,6 @@ Others: refused (a check said no), queued (for a person), rehearsed.
 from __future__ import annotations
 
 import contextlib
-import datetime
 import json
 import os
 import time
@@ -22,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .cases import case_dir, check_id
+from .state import iso
 
 IN_EFFECT = ("started", "done", "verified", "unverified", "undo_failed")
 OPEN = ("pursuing", "paused", "contained")  # a pursuit in one of these owns its host: a second alert attaches to it
@@ -31,14 +31,10 @@ def path(state: Path, case: str) -> Path:
     return case_dir(state) / f"{check_id(case)}.journal.jsonl"
 
 
-def _iso(t: float) -> str:
-    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(timespec="seconds")
-
-
 def append(root: Path, case: str, event: str, /, **fields) -> dict:
     """One event, synced before returning: the caller acts only once its intent is on disk."""
     t = time.time()
-    rec = {"t": _iso(t), "ts": t, "event": event, **fields}
+    rec = {"t": iso(t), "ts": t, "event": event, **fields}
     p = path(root, case)
     with open(p, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
