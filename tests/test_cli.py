@@ -22,7 +22,7 @@ def message(content="", calls=()):
 SCRIPT = [
     message(calls=[("read_log", {"file": "wks07_revshell.log"})]),
     message(calls=[("handoff", {"summary": "reverse shell", "next_skill": "fruitshell", "cite": REVSHELL,
-                                "evidence": [{"id": "E1", "quote": CONNECT}]})]),
+                                "evidence": [CONNECT]})]),
     message(REPORT),
 ]
 

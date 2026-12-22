@@ -118,7 +118,7 @@ class Cli(OperatorCase):
     def test_bench_against_a_server(self):
         script = [message(calls=[("read_log", {"file": "wks07_revshell.log"})]),
                   message(calls=[("handoff", {"summary": "s", "next_skill": "fruitshell", "cite": REVSHELL,
-                                              "evidence": [{"id": "E1", "quote": CONNECT}]})]),
+                                              "evidence": [CONNECT]})]),
                   message(REPORT)]
         srv = Server(script)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -147,7 +147,7 @@ class Diagnostics(OperatorCase):
     def test_trial_record_is_saved_and_readable(self):
         op = config.load(self.root)
         sc = next(s for s in bench.load_scenarios(self.root / "benchmarks", op.skills) if s.name == "flow_fruitshell")
-        sloppy = report(REPORT.replace("[E1] ", ""))
+        sloppy = report(REPORT.replace("[E1:L2] ", ""))
         model = ScriptedModel([Reply("Reading the log first.", [call("read_log", file="wks07_revshell.log")]),
                                sloppy, sloppy])
         t = bench.run_trial(sc, op, lambda: model, "staged", self.state, 48_000)
@@ -155,7 +155,7 @@ class Diagnostics(OperatorCase):
         from fletch.cli import show
         text = show(json.loads(Path(t.record).read_text(encoding="utf-8")))
         for expected in ("== stage 1: triage", "call   read_log", "said   Reading the log first.",
-                         "report rejected by review", "names no record", "== final report"):
+                         "report rejected by review", "cites no line", "== final report"):
             self.assertIn(expected, text)
 
     def test_no_report_is_one_failure(self):

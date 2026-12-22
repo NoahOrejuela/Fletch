@@ -66,24 +66,25 @@ class Parse(unittest.TestCase):
 class Lint(unittest.TestCase):
     def test_problems(self):
         sk = {
-            "a": parse(fm("name: a", "description: d", "triggers: [ps]", "tools: [nope]", "fallback: zz",
-                          "uses: [b]", "min_temperament: extreme"), Path("a")),
+            "a": parse(fm("name: a", "description: d", "triggers: [ps]", "tools: [nope]",
+                          "min_temperament: extreme"), Path("a")),
             "b": parse(fm("name: b", "description: d"), Path("b")),
-            "m": parse(fm("name: m", "description: d", "kind: method", "triggers: [abcd]"), Path("m")),
         }
         problems = "\n".join(lint(sk, {"read_log"}, ["low", "high"]))
-        for expected in ("unknown tool 'nope'", "fallback 'zz' does not exist", "uses 'b', which is not a method",
-                         "unknown min_temperament", "shorter than", "skills/b: a procedure needs triggers",
-                         "skills/m: a method has only a body"):
+        for expected in ("unknown tool 'nope'", "unknown min_temperament", "shorter than",
+                         "skills/b: a procedure needs triggers"):
             self.assertIn(expected, problems)
 
-    def test_render_includes_methods_notes_and_sections(self):
-        sk = {"a": parse(fm("name: a", "description: d", "triggers: [abcd]", "uses: [m]",
-                            "report_sections: [Summary]"), Path("a")),
-              "m": parse(fm("name: m", "description: d", "kind: method", body="Method text."), Path("m"))}
-        text = render(sk["a"], sk)
-        self.assertIn("Method text.", text)
-        self.assertIn("must have these sections: Summary", text)
+    def test_render_names_the_sections_the_report_needs(self):
+        a = parse(fm("name: a", "description: d", "triggers: [abcd]", "report_sections: [Summary]"), Path("a"))
+        self.assertIn("must have these sections: Summary", render(a))
+
+    def test_what_0_15_removed_is_named_with_what_to_do(self):
+        for line, want in (("fallback: b", "'fallback' was removed in 0.15; delete the line"),
+                           ("uses: [b]", "'uses' was removed in 0.15; delete the line"),
+                           ("kind: method", "put what every skill needs in core.md")):
+            with self.subTest(line), self.assertRaisesRegex(SkillError, want):
+                parse(fm("name: a", "description: d", line), Path("a"))
 
 
 class Quivers(OperatorCase):

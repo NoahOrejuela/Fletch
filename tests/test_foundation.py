@@ -257,18 +257,7 @@ class BoldHeaders(unittest.TestCase):
     def test_a_bold_header_with_the_colon_inside_leaves_no_stray_bullet(self):
         from fletch.review import evidence_lines, has_section
         for header in ("**Evidence:**", "**Evidence**:", "## Evidence", "Evidence:", "*Evidence:*"):
-            report = f"Summary: x\n{header}\n- [E1] \"a b c\" - why\nVerdict: malicious"
-            self.assertEqual(evidence_lines(report, ["Summary", "Evidence", "Verdict"]), ['[E1] "a b c" - why'], header)
+            report = f"Summary: x\n{header}\n- [E1:L1] why\nVerdict: malicious"
+            self.assertEqual(evidence_lines(report, ["Summary", "Evidence", "Verdict"]), ['[E1:L1] why'], header)
             self.assertTrue(has_section(report, "Evidence"))
-        self.assertEqual(evidence_lines("**Evidence:** [E1] \"a\"\n", ["Evidence"]), ['[E1] "a"'])
-
-    def test_a_quoted_log_line_with_quotes_of_its_own_is_cited_whole(self):
-        from fletch.evidence import Store
-        from fletch.review import quoted
-        line = 'Sysmon EventID=3 Image="C:\\ps.exe" DestinationIp=203.0.113.66 DestinationPort=443'
-        bullet = f'[E1] "{line}" - powershell connected out'
-        self.assertEqual(quoted(bullet)[0], line)
-        store = Store()
-        store.add("read_log", {}, [], "other\n" + line + "\n")
-        self.assertTrue(store.holds("E1", quoted(bullet)[0]))
-        self.assertIn('Sysmon EventID=3 Image=', quoted(bullet))  # the short reading is still a candidate, tried last
+        self.assertEqual(evidence_lines("**Evidence:** [E1:L1] a\n", ["Evidence"]), ['[E1:L1] a'])

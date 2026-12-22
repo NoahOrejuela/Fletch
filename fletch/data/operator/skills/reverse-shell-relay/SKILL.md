@@ -4,9 +4,7 @@ version: 1.1
 description: A shell or interpreter with a long outbound connection; GSocket (gs.thc.org), webhook.site, pastebin raw
 triggers: [gs-netcat, gs.thc.org, pastebin.com, webhook.site, "bash -i", "state=ESTABLISHED"]
 tools: [block_destination, isolate_host]
-fallback: ir-malware-host
 attack: [T1059.004, T1572]
-uses: [reading-attacker-content]
 report_sections: [Summary, Evidence, Verdict, Next steps]
 ---
 Q1  Did a shell or interpreter (bash, sh, python, php, nc, gs-netcat) hold a long outbound connection to an internet address?

@@ -100,7 +100,7 @@ class InReport(OperatorCase):
             "2026-11-20T10:00:00Z web01 GET /admin ua=artex-readonly/1.0 src=203.0.113.9\n"
             "2026-11-20T10:00:02Z res01 query nginxmysql.com from 10.0.0.5\n")
         r = self.runner([tools(call("read_log", file="edge.log")),
-                         Reply("Summary: x\nEvidence:\n- [E1] \"ua=artex-readonly/1.0\"\nVerdict: suspicious\n"
+                         Reply("Summary: x\nEvidence:\n- [E1:L1] an ARTEX user agent\nVerdict: suspicious\n"
                                "Next steps:\n- [read] more")])
         from fletch.runner import save
         rec = save(r.run("Review edge.log"), self.state, r.skills)

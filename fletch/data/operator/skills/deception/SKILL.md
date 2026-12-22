@@ -5,7 +5,6 @@ description: Someone is mapping the network; deploy decoy services with traceabl
 triggers: [nmap, masscan, zgrab, "port scan", "lateral movement"]
 tools: [lebel_lint, lebel_deploy, lebel_status, lebel_report, lebel_stop]
 min_temperament: medium
-uses: [reading-attacker-content]
 report_sections: [Summary, Evidence, Verdict, Deception, Next steps]
 ---
 Decoys are services you own that nothing legitimate uses: any touch is a lead, and a canary id coming back means

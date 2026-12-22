@@ -16,8 +16,8 @@ SKILLS = load(Path(__file__).resolve().parents[1] / "fletch" / "data" / "operato
 SSH = SKILLS["ssh-bruteforce"]
 
 
-def walk(path_line, verdict="suspicious", skill=SSH, quoted=("E1", "E2")):
-    return check_path(f"Summary: x\nVerdict: {verdict}\n{path_line}", skill, verdict, set(quoted))
+def walk(path_line, verdict="suspicious", skill=SSH, cited=("E1", "E2")):
+    return check_path(f"Summary: x\nVerdict: {verdict}\n{path_line}", skill, verdict, set(cited))
 
 
 class Tree(unittest.TestCase):
@@ -44,8 +44,8 @@ class Tree(unittest.TestCase):
         self.assertIn("node M1 is never reached from any question", problems)
 
     def test_the_path_instruction_goes_only_to_skills_with_a_tree(self):
-        self.assertIn("Path: Q1 yes [E2]", render(SSH, SKILLS))
-        self.assertNotIn("Path:", render(SKILLS["ir-malware-host"], SKILLS))
+        self.assertIn("Path: Q1 yes [E2]", render(SSH))
+        self.assertNotIn("Path:", render(SKILLS["ir-malware-host"]))
 
 
 class Walking(unittest.TestCase):
@@ -57,7 +57,8 @@ class Walking(unittest.TestCase):
 
     def test_layout_variants_are_read(self):
         for line in ("**Path:** Q1 yes [E1] → Q2 no → S1", "- Path: `Q1 yes E1 -> Q2 no -> S1`",
-                     "## Path: Q1 Yes [E1] => Q2 No => S1."):
+                     "## Path: Q1 Yes [E1] => Q2 No => S1.",
+                     "Path: Q1 yes [E1:L2] -> Q2 no [E2:L1] -> S1"):
             self.assertTrue(walk(line).ok, line)
 
     def test_a_verdict_the_tree_does_not_reach_is_named(self):
@@ -74,7 +75,7 @@ class Walking(unittest.TestCase):
         w = walk("Path: Q1 maybe [E1] -> Q2 no -> S1")
         self.assertIn("at Q1 the answer must be one of: yes, no, missing", w.problems[0])
 
-    def test_a_positive_answer_needs_a_quoted_record(self):
+    def test_a_positive_answer_needs_a_cited_record(self):
         self.assertIn("after Q1 yes, name the record", walk("Path: Q1 yes -> Q2 no -> S1").problems[0])
         self.assertIn("after Q1 yes, name the record", walk("Path: Q1 yes [E7] -> Q2 no -> S1").problems[0])
         self.assertTrue(walk("Path: Q1 no -> B1", verdict="benign").ok)  # "no" asserts no line, so needs none

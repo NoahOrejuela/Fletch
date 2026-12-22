@@ -48,8 +48,9 @@ from .scope import ScopeViolation, protected, self_assets
 from .skills import NODE, responses
 from .tools import Registry, ToolError
 
-KEYS = {"host_field", "auto", "preserve", "order", "scope", "sources", "second_key", "max_changes",
+KEYS = {"host_field", "auto", "preserve", "scope", "sources", "max_changes",
         "max_hosts_isolated", "max_minutes", "remind_after_hours", "recheck_minutes", "rechecks", "bounds"}
+REMOVED = {"order": "evidence is always preserved before containment", "second_key": "every action needs the second key"}
 REFUSALS_BEFORE_PAUSE = 2
 INDICATOR_KINDS = ("ip", "domain", "hash")
 MAX_INDICATORS = 8
@@ -72,10 +73,8 @@ class Pursue:
     host_field: str
     auto: bool = True  # false: every action is planned and checked, then queued for a person instead of run
     preserve: list[str] = field(default_factory=list)  # read or probe tools taking `host`, run on every target first
-    order: str = "preserve-first"  # or contain-first: non-disruptive containment, then preserve, then disruptive
     scope: str = "host"  # or fleet: other in-scope hosts an indicator reached are pursued too
     sources: list[dict] = field(default_factory=list)  # {tool, args, value}: where indicators are searched
-    second_key: str = "every"  # or disruptive: only disruptive actions need the second model's APPROVE
     max_changes: int = 5
     max_hosts_isolated: int = 1
     max_minutes: float = 30
@@ -88,7 +87,9 @@ class Pursue:
 def parse(op, where: str, raw, temperament: str) -> tuple[Pursue | None, list[str]]:
     if not isinstance(raw, dict):
         return None, [f"{where}: pursue is a table, e.g. pursue = {{ host_field = \"agent.name\" }}"]
-    out = [f"{where}: unknown setting(s) {sorted(set(raw) - KEYS)}"] if set(raw) - KEYS else []
+    out = [f"{where}: {k} was removed in 0.15 ({why}); delete the line" for k, why in REMOVED.items() if k in raw]
+    if (unknown := set(raw) - KEYS - set(REMOVED)):
+        out.append(f"{where}: unknown setting(s) {sorted(unknown)}")
     if not isinstance(raw.get("host_field"), str) or not raw.get("host_field"):
         out.append(f"{where}: host_field names the alert field holding the host, e.g. \"agent.name\"")
     p = Pursue(str(raw.get("host_field", "")))
@@ -104,13 +105,9 @@ def parse(op, where: str, raw, temperament: str) -> tuple[Pursue | None, list[st
             out.append(f"{where}: {k} must be a number above zero")
         else:
             setattr(p, k, float(v))
-    for k, allowed in (("order", ("preserve-first", "contain-first")), ("scope", ("host", "fleet")),
-                       ("second_key", ("every", "disruptive"))):
-        v = raw.get(k, getattr(p, k))
-        if v not in allowed:
-            out.append(f"{where}: {k} is one of {list(allowed)}")
-        else:
-            setattr(p, k, v)
+    p.scope = raw.get("scope", p.scope)
+    if p.scope not in ("host", "fleet"):
+        out.append(f"{where}: scope is \"host\" or \"fleet\"")
     if not isinstance(raw.get("auto", True), bool):
         out.append(f"{where}: auto must be true or false")
     p.auto = bool(raw.get("auto", True))
@@ -299,16 +296,13 @@ class Pursuit:
             return self.c.state
         if self.recover() == "paused":
             return "paused"
-        p = self.p
-        steps = (["scope", "preserve", "contain"] if p.order == "preserve-first"
-                 else ["scope", "contain-light", "preserve", "contain"])
-        for phase in steps:
+        for phase in ("scope", "preserve", "contain"):
             if phase in self.c.phases_done:
                 continue
             self.j("phase", phase=phase, status="start")
-            self.note("pursue_phase", phase=phase.replace("contain-light", "contain (least disruptive first)"))
-            outcome = getattr(self, phase.replace("-", "_"))()
-            if outcome == "paused" or self.c.state != "pursuing":
+            self.note("pursue_phase", phase=phase)
+            getattr(self, phase)()
+            if self.c.state != "pursuing":
                 return self.c.state
             self.j("phase", phase=phase, status="done")
         return self.finish()
@@ -414,10 +408,7 @@ class Pursuit:
                 self.note("pursue_preserved", tool=name, host=target, sha256=digest[:16], file=out.name)
         return ""
 
-    def contain_light(self) -> str:
-        return self.contain(disruptive=False)
-
-    def contain(self, disruptive: bool | None = None) -> str:
+    def contain(self) -> None:
         """The prescribed actions on every target, least disruptive first. Those whose only role is the target are
         filled in by code; the rest go to the model, which sees the evidence lines and the candidates for each role.
         What an earlier pass did is looked at first: a change that is gone is done again, one that holds is not."""
@@ -426,12 +417,7 @@ class Pursuit:
             if ok is not None:
                 self.j("action", id=a.id, state="verified" if ok else "lapsed", result=text[:OUTPUT_CHARS])
                 self.note("pursue_verify", tool=a.tool, args=a.args, ok=ok)
-        wanted = []
-        for target in self.targets:
-            for a in self.plan["actions"]:
-                if disruptive is False and a["disruptive"]:
-                    continue
-                wanted.append({**a, "target": target})
+        wanted = [{**a, "target": target} for target in self.targets for a in self.plan["actions"]]
         wanted.sort(key=lambda a: a["disruptive"])  # least disruptive first, whatever order the skill wrote
         for w in wanted:
             if self.c.standing(w["tool"], w["target"]):
@@ -441,8 +427,7 @@ class Pursuit:
             else:
                 self.model_fill(w)
             if self.c.state != "pursuing":
-                return "paused"
-        return ""
+                return
 
     def model_fill(self, w: dict) -> bool:
         """Ask the model for one action's arguments; checks failing go back to it with the reason, twice at most."""
@@ -582,14 +567,13 @@ class Pursuit:
         if fingerprint(self.op.root) != self.plan["fingerprint"]:
             return "paused", self.pause("the operator's tools, temperaments, scope or rules changed since the plan")
         # 8. the second key
-        if p.second_key == "every" or tool.disruptive:
-            ok, why = self.second_key(w, args, prov)
-            self.j("key", tool=tool.name, args=args, answer="approve" if ok else "refuse", why=why)
-            self.note("pursue_key", tool=tool.name, args=args, ok=ok, why=why, model=self.plan["second_key_model"])
-            if not ok:
-                if self.c.refusals >= REFUSALS_BEFORE_PAUSE:
-                    return "paused", self.pause(f"the second key refused {self.c.refusals} times: {why}")
-                return self.refuse(w, args, f"the second key refused: {why}")
+        ok, why = self.second_key(w, args, prov)
+        self.j("key", tool=tool.name, args=args, answer="approve" if ok else "refuse", why=why)
+        self.note("pursue_key", tool=tool.name, args=args, ok=ok, why=why, model=self.plan["second_key_model"])
+        if not ok:
+            if self.c.refusals >= REFUSALS_BEFORE_PAUSE:
+                return "paused", self.pause(f"the second key refused {self.c.refusals} times: {why}")
+            return self.refuse(w, args, f"the second key refused: {why}")
         aid = _aid()
         base = {"id": aid, "tool": tool.name, "args": args, "target": w["target"], "disruptive": tool.disruptive,
                 "undo": tool.undo, "provenance": prov, "temperament": self.plan["temperament"]}

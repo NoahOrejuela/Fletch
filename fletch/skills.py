@@ -7,9 +7,11 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-KINDS = ("procedure", "router", "method")
-LISTS = ("triggers", "tools", "uses", "report_sections", "attack")
-SCALARS = ("name", "description", "kind", "min_temperament", "fallback", "version", "min_evidence")
+KINDS = ("procedure", "router")
+LISTS = ("triggers", "tools", "report_sections", "attack")
+SCALARS = ("name", "description", "kind", "min_temperament", "version", "min_evidence")
+REMOVED = {"fallback": "delete the line: a stage that stalls writes its report",
+           "uses": "delete the line: what every skill needs is in core.md"}  # keys up to 0.14, for a clear message
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 LINE = re.compile(r"([a-z_]+):(?:[ \t]+(.*))?")
 ITEM = re.compile(r'[ \t]*(?:"([^"\n]*)"|([^,"\[\]{}\n]*[^,"\[\]{}\s][ \t]*))[ \t]*,')  # one list item and its comma
@@ -22,7 +24,6 @@ VERSION = re.compile(r"\d+(?:\.\d+){0,2}")  # a shorter trigger ("ps", "ip") mat
 
 # Decision-flow nodes: "Q1  question ..." and end nodes "M1  malicious: ...", branches "yes -> Q2".
 NODE = re.compile(r"^([QMSBU]\d+)\s", re.M)
-BRANCH = re.compile(r"->\s*([QMSBU]\d+)\b")
 # The checked walk: any "<letter><digits>" node at a line start (Q questions, D/W steps), end nodes M/S/B/U, and
 # edges "<answer> -> <node>" where the answer is yes, no, missing or a few words ("canary seen -> M1").
 FLOW_NODE = re.compile(r"^([A-Z]\d+)\s")
@@ -44,8 +45,6 @@ class Skill:
     triggers: tuple[str, ...] = ()
     tools: tuple[str, ...] = ()
     min_temperament: str = ""
-    fallback: str = ""
-    uses: tuple[str, ...] = ()
     report_sections: tuple[str, ...] = ()
     notes: str = ""
     version: str = ""
@@ -100,6 +99,8 @@ def parse(text: str, path: Path) -> Skill:
         if not m or line[0].isspace():
             raise SkillError(f"{where}:{n}: expected 'key: value' with no indentation")
         key, raw = m.group(1), m.group(2) or ""
+        if key in REMOVED:
+            raise SkillError(f"{where}:{n}: '{key}' was removed in 0.15; {REMOVED[key]}")
         if key not in SCALARS + LISTS:
             raise SkillError(f"{where}:{n}: unknown key '{key}'")
         if key in meta:
@@ -119,6 +120,8 @@ def parse(text: str, path: Path) -> Skill:
     if len(meta["description"]) > MAX_DESCRIPTION:
         raise SkillError(f"{where}: description over {MAX_DESCRIPTION} characters")
     kind = meta.get("kind", "procedure")
+    if kind == "method":
+        raise SkillError(f"{where}: kind = method was removed in 0.15; put what every skill needs in core.md")
     if kind not in KINDS:
         raise SkillError(f"{where}: kind must be one of {', '.join(KINDS)}")
     if not body:
@@ -140,8 +143,7 @@ def parse(text: str, path: Path) -> Skill:
         raise SkillError(f"{notes_path}: {len(notes)} characters; the limit is {MAX_NOTES}")
     return Skill(name=meta["name"], description=meta["description"], body=body, path=path, kind=kind,
                  triggers=tuple(meta.get("triggers", ())), tools=tuple(meta.get("tools", ())),
-                 min_temperament=meta.get("min_temperament", ""), fallback=meta.get("fallback", ""),
-                 uses=tuple(meta.get("uses", ())), report_sections=tuple(meta.get("report_sections", ())),
+                 min_temperament=meta.get("min_temperament", ""), report_sections=tuple(meta.get("report_sections", ())),
                  notes=notes, version=version, min_evidence=int(min_evidence), attack=tuple(meta.get("attack", ())))
 
 
@@ -162,10 +164,9 @@ def load(directory: str | Path) -> dict[str, Skill]:
     return out
 
 
-def render(skill: Skill, skills: dict[str, Skill]) -> str:
-    """The text a stage carries: the skill, the methods it uses, then its notes."""
+def render(skill: Skill) -> str:
+    """The text a stage carries: the skill, then its notes."""
     parts = [f"# Active skill: {skill.name}\n{skill.body}"]
-    parts += [f"# Method: {skills[u].name}\n{skills[u].body}" for u in skill.uses if u in skills]
     if skill.notes:
         from .notes import for_prompt  # ids and counters are bookkeeping; the model sees only the advice
         parts.append(f"# Notes for {skill.name}\n{for_prompt(skill.notes)}")
@@ -178,7 +179,7 @@ def render(skill: Skill, skills: dict[str, Skill]) -> str:
 
 PATH_NOTE = ("End your report with one Path line naming every node you passed and the answer at each question, then "
              "the end node, e.g. `Path: Q1 yes [E2] -> Q2 no -> S1`. After each yes, name the record that shows it; "
-             "that record must be quoted in your Evidence. Your Verdict must be the end node's verdict.")
+             "your Evidence must cite a line of that record. Your Verdict must be the end node's verdict.")
 
 
 def flow(body: str) -> dict[str, dict[str, str]]:
@@ -359,19 +360,6 @@ def lint(skills: dict[str, Skill], tool_names: set[str], levels: list[str]) -> l
         out += [f"{at}: unknown tool '{t}'" for t in s.tools if t not in tool_names]
         if s.min_temperament and s.min_temperament not in levels:
             out.append(f"{at}: unknown min_temperament '{s.min_temperament}'")
-        if s.fallback:
-            fb = skills.get(s.fallback)
-            if fb is None:
-                out.append(f"{at}: fallback '{s.fallback}' does not exist")
-            elif fb.kind == "method" or fb.name == s.name:
-                out.append(f"{at}: fallback '{s.fallback}' must be another procedure")
-        for u in s.uses:
-            if u not in skills:
-                out.append(f"{at}: uses '{u}', which does not exist")
-            elif skills[u].kind != "method":
-                out.append(f"{at}: uses '{u}', which is not a method")
-        if s.kind == "method" and (s.triggers or s.tools or s.fallback or s.uses):
-            out.append(f"{at}: a method has only a body; no triggers, tools, fallback or uses")
         if s.kind == "procedure" and not s.triggers:
             out.append(f"{at}: a procedure needs triggers, or no checkpoint can ever draw it")
         out += [f"{at}: trigger '{t}' is shorter than {MIN_TRIGGER} characters" for t in s.triggers

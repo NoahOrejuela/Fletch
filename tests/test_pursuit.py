@@ -337,7 +337,7 @@ class Problems(Base):
     def test_config_mistakes_are_named(self):
         self.configure(pursue='order = "sideways"\nmax_changes = -1\nbogus = 1')
         problems = "\n".join(u.config_problems(config.load(self.root)))
-        for want in ("order is one of", "max_changes must be", "unknown setting(s) ['bogus']"):
+        for want in ("order was removed in 0.15", "max_changes must be", "unknown setting(s) ['bogus']"):
             self.assertIn(want, problems)
 
     def test_doctor_names_a_paused_pursuit_and_a_same_model_second_key(self):

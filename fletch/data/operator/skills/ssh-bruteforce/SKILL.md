@@ -4,7 +4,6 @@ version: 1.1
 description: Many failed SSH logins from one source; decide whether any succeeded
 triggers: ["Failed password", "Invalid user"]
 attack: [T1110]
-uses: [reading-attacker-content]
 tools: [block_source]
 report_sections: [Summary, Evidence, Verdict, Next steps]
 ---

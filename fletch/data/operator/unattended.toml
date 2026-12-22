@@ -73,9 +73,7 @@ read_first = { tool = "read_log", arg = "file" }   # files the task names are re
 [rule.pursue]
 host_field = "host"               # the alert field naming the host; it must be in scope.toml
 preserve = ["collect_triage"]     # run on every target before anything disruptive
-order = "preserve-first"          # or "contain-first": blocks first, then preserve, then isolation
 scope = "host"                    # "fleet": other in-scope hosts an indicator reached are pursued too (else named)
-second_key = "every"              # or "disruptive": only isolation-type actions need the second key
 max_changes = 5                   # per case
 max_hosts_isolated = 1            # per case
 max_minutes = 30                  # from the start of the pursuit
