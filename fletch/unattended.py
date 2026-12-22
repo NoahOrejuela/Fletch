@@ -34,7 +34,7 @@ from . import cases
 from . import journal as J
 from .config import Operator
 from .notify import notify, sink, wait_out_notice
-from .policy import PolicyError, build_quiver
+from .policy import build_quiver
 from .pursuit import Pursuit, gate
 from .rules import Config, Rule, UnattendedError, build_task, field_of, fingerprint, fits, load_config, route
 from .runner import Runner, save
@@ -411,12 +411,69 @@ def watch_once(op: Operator, state: Path, make_model: Callable, make_verifier: C
 
 def _handle(op: Operator, st: State, led: dict, cfg: Config, alert_path: Path, out: Pass, make_model,
             make_verifier, context_chars: int, rehearse: bool = False) -> None:
+    """One alert: claimed, routed to a rule, run, pursued if it calls for it, and its result written."""
+    if (claim := _claim(st, led, alert_path, out)) is None:
+        return
+    claimed, alert = claim
+    rule = route(cfg, alert)
+    if rule is None:
+        _skip(st, claimed, "no rule matched", out)
+        return
+    if _attach(op, st, cfg, rule, claimed, alert, out):
+        return
+    started = time.time()
+    same = [field_of(alert, k) for k in rule.dedupe] if rule.dedupe else alert  # never merge alerts that differ
+    key = rule.name + "|" + hashlib.sha256(json.dumps(same, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    if started - led["seen"].get(key, 0) < cfg.dedupe_minutes * 60:
+        _skip(st, claimed, f"duplicate within {cfg.dedupe_minutes:g} min", out, rule=rule.name)
+        return
+    case, act = claimed.stem, Autonomy()
+    cases.start(st.root, case, alert=claimed.name, rule=rule.name, temperament=rule.temperament)
+    st.log("case_open", case=case, alert=claimed.name, rule=rule.name, temperament=rule.temperament)
+    try:
+        model, verifier = make_model(), (make_verifier() if make_verifier else None)
+        run = _runner(op, st, led, cfg, rule, case, act, model, verifier, context_chars, rehearse).run(
+            build_task(rule, alert))
+        record = save(run, st.root, op.skills)
+    except Exception as exc:  # noqa: BLE001 - one bad alert must not stop the watcher or loop forever
+        why = f"{type(exc).__name__}: {exc}"
+        _park(st, claimed, why, out)  # it waits in failed/ with the reason
+        st.log("unattended_failed", case=case, alert=case, rule=rule.name, error=why[:300])
+        cases.finish(st.root, case, status="failed", error=why[:300])
+        st.save(led)  # autonomous actions it already took still count against the budgets and expiries
+        return
+    led["seen"] = {k: v for k, v in led["seen"].items() if started - v < cfg.dedupe_minutes * 60}
+    led["seen"][key] = started  # only a handled alert suppresses its duplicates; a failed one can be retried
+    led["runs"] = recent(led["runs"], 3600) + [started]
+    _count_failures(st, led, cfg, bool(run.error) and not run.final, out)
+    pursued = _pursue(op, st, cfg, rule, case, alert, run, model, verifier, led, rehearse) if rule.pursue else ""
+    result_path = st.done / f"{case}.result.json"
+    write_json(result_path, {
+        "event": "result", "case": case, "pursuit": pursued, "alert": case, "rule": rule.name,
+        "temperament": rule.temperament, "record": str(record), "finished": iso(time.time()), "verdict": run.verdict,
+        "confidence": run.confidence, "needs_review": run.needs_review, "path": run.review.walk.as_dict(),
+        "second_opinion": {"verdict": run.second_verdict, "agreement": run.agreement}, "gaps": run.review.gaps,
+        "auto_actions": act.done, "queued": act.queued, "error": run.error, "scope_violations": run.scope_violations})
+    claimed.replace(st.done / claimed.name)
+    cases.finish(st.root, case, status="done", verdict=run.verdict, confidence=run.confidence,
+                 needs_review=run.needs_review, auto=len(act.done), queued=len(act.queued), result=str(result_path),
+                 pursuit=pursued)
+    st.log("unattended_run", case=case, alert=case, rule=rule.name, verdict=run.verdict, confidence=run.confidence,
+           auto=len(act.done), queued=len(act.queued), error=bool(run.error))
+    out.ran.append(claimed.name)
+    st.save(led)
+    if cfg.sink and "result" in cfg.notify:
+        sink(op, st, cfg, rule, result_path)
+
+
+def _claim(st: State, led: dict, alert_path: Path, out: Pass) -> tuple[Path, dict] | None:
+    """Take an alert out of the inbox and read it. The claim is counted and saved first, so a crash cannot lose it."""
     claimed = st.processing / alert_path.name
     try:
         alert_path.replace(claimed)
     except OSError:
-        return  # taken by someone else
-    claims = led.setdefault("claims", {})  # counted and saved before the run: a crash cannot lose it
+        return None  # taken by someone else
+    claims = led.setdefault("claims", {})
     claims[claimed.name] = claims.get(claimed.name, 0) + 1
     st.save(led)
     try:
@@ -425,107 +482,68 @@ def _handle(op: Operator, st: State, led: dict, cfg: Config, alert_path: Path, o
             raise ValueError("an alert must be a JSON object")
     except (OSError, ValueError) as exc:
         _park(st, claimed, f"unreadable: {exc}", out)
-        return
-    t = time.time()
-    rule = route(cfg, alert)
-    if rule is None:
-        claimed.replace(st.done / claimed.name)
-        out.skipped.append(f"{claimed.name}: no rule matched")
-        st.log("unattended_skipped", alert=claimed.stem, why="no rule matched")
-        return
-    if rule.pursue is not None and isinstance(host := field_of(alert, rule.pursue.host_field), str) \
-            and (owner := J.open_on(st.root, host)) is not None:  # one pursuit per host: the new alert joins it
-        J.append(st.root, owner.id, "attached", alert=claimed.stem, rule=rule.name)
-        st.log("case_attach", case=owner.id, alert=claimed.stem, host=host, rule=rule.name)
-        notify(op, st, cfg, rule, "problem", {"case": owner.id, "text": f"a new alert {claimed.stem} on {host}, which "
-                                                                     "this case is pursuing, was attached to it"})
-        write_json(st.done / f"{claimed.stem}.result.json", {"event": "result", "case": owner.id, "attached_to": owner.id,
-                                                         "alert": claimed.stem, "rule": rule.name})
-        claimed.replace(st.done / claimed.name)
-        out.skipped.append(f"{claimed.name}: attached to case {owner.id} (pursuing {host})")
-        return
-    same = [field_of(alert, k) for k in rule.dedupe] if rule.dedupe else alert  # never merge alerts that differ
-    key = rule.name + "|" + hashlib.sha256(json.dumps(same, sort_keys=True, default=str).encode()).hexdigest()[:16]
-    if t - led["seen"].get(key, 0) < cfg.dedupe_minutes * 60:
-        claimed.replace(st.done / claimed.name)
-        out.skipped.append(f"{claimed.name}: duplicate within {cfg.dedupe_minutes:g} min")
-        st.log("unattended_skipped", alert=claimed.stem, why="duplicate", rule=rule.name)
-        return
-    alert_id = claimed.stem
-    act = Autonomy()
-    level = op.levels[rule.temperament]
-    cases.start(st.root, alert_id, alert=claimed.name, rule=rule.name, temperament=rule.temperament)
-    st.log("case_open", case=alert_id, alert=claimed.name, rule=rule.name, temperament=rule.temperament)
-    try:
-        reg = Registry(op.tools, op.root, level, scope=op.scope, decide=decider(st, led, cfg, rule, alert_id, op, act),
-                       dry_run=rehearse)
-        quiver = build_quiver(op.skills, level, op.levels, reg.base(), reg.risks(), rule.quiver or None,
-                              rule.start or None)
-        model, verifier = make_model(), (make_verifier() if make_verifier else None)
-        runner = Runner(model=model, registry=reg, skills=op.skills, quiver=quiver, core=op.core,
-                        audit=st.audit, reason=f"unattended: alert {alert_id} (rule {rule.name})",
-                        verifier=verifier, context_chars=context_chars)
-        runner.case = alert_id
-        runner.on_problem = lambda text: notify(op, st, cfg, rule, "problem", {"case": alert_id, "text": text})
-        runner.history = lambda value: cases.history(st.root, value, exclude=alert_id)
-        if rule.read_first[0]:
-            runner.prefetch = [rule.read_first]
-        logged = reg.on_call
+        return None
+    return claimed, alert
 
-        def on_call(rec: dict) -> None:
-            """A rule's own action, journaled with its result so release can undo it. One whose tool failed may still
-            have worked (it ran out of time, say): it stays on the books as unverified."""
-            logged(rec)
-            if rec.get("approval") == "rule" and act.pending and rec.get("status") in ("ok", "failed"):
-                J.append(st.root, alert_id, "action", id=act.pending, state="done" if rec["status"] == "ok" else "unverified")
-                act.pending = ""
-        reg.on_call = on_call
-        run = runner.run(build_task(rule, alert))
-        record = save(run, st.root, op.skills)
-    except (PolicyError, ValueError) as exc:  # a configuration mistake: the alert waits in failed/ with the reason
-        _park(st, claimed, f"{type(exc).__name__}: {exc}", out)
-        st.log("unattended_failed", case=alert_id, alert=alert_id, rule=rule.name, error=str(exc)[:300])
-        cases.finish(st.root, alert_id, status="failed", error=str(exc)[:300])
-        st.save(led)  # autonomous actions it already took still count against the budgets and expiries
-        return
-    except Exception as exc:  # noqa: BLE001 - one bad alert must not stop the watcher or loop forever
-        _park(st, claimed, f"{type(exc).__name__}: {exc}", out)
-        st.log("unattended_failed", case=alert_id, alert=alert_id, rule=rule.name,
-               error=f"{type(exc).__name__}: {exc}"[:300])
-        cases.finish(st.root, alert_id, status="failed", error=f"{type(exc).__name__}: {exc}"[:300])
-        st.save(led)
-        return
-    led["seen"] = {k: v for k, v in led["seen"].items() if t - v < cfg.dedupe_minutes * 60}
-    led["seen"][key] = t  # only a handled alert suppresses its duplicates; a failed one can be retried
-    led["runs"] = recent(led["runs"], 3600) + [t]
-    server_failed = bool(run.error) and not run.final
-    led["failures"] = led.get("failures", 0) + 1 if server_failed else 0
+
+def _skip(st: State, claimed: Path, why: str, out: Pass, **fields) -> None:
+    claimed.replace(st.done / claimed.name)
+    out.skipped.append(f"{claimed.name}: {why}")
+    st.log("unattended_skipped", alert=claimed.stem, why=why, **fields)
+
+
+def _attach(op: Operator, st: State, cfg: Config, rule: Rule, claimed: Path, alert: dict, out: Pass) -> bool:
+    """One pursuit per host: a new alert on a host already pursued joins that case."""
+    host = field_of(alert, rule.pursue.host_field) if rule.pursue else None
+    owner = J.open_on(st.root, host) if isinstance(host, str) else None
+    if owner is None:
+        return False
+    J.append(st.root, owner.id, "attached", alert=claimed.stem, rule=rule.name)
+    st.log("case_attach", case=owner.id, alert=claimed.stem, host=host, rule=rule.name)
+    notify(op, st, cfg, rule, "problem", {"case": owner.id, "text": f"a new alert {claimed.stem} on {host}, which "
+                                                                 "this case is pursuing, was attached to it"})
+    write_json(st.done / f"{claimed.stem}.result.json", {"event": "result", "case": owner.id, "attached_to": owner.id,
+                                                         "alert": claimed.stem, "rule": rule.name})
+    claimed.replace(st.done / claimed.name)
+    out.skipped.append(f"{claimed.name}: attached to case {owner.id} (pursuing {host})")
+    return True
+
+
+def _runner(op: Operator, st: State, led: dict, cfg: Config, rule: Rule, case: str, act: Autonomy, model, verifier,
+            context_chars: int, rehearse: bool) -> Runner:
+    """A run for this alert, with the rule deciding what may happen on its own."""
+    level = op.levels[rule.temperament]
+    reg = Registry(op.tools, op.root, level, scope=op.scope, decide=decider(st, led, cfg, rule, case, op, act),
+                   dry_run=rehearse)
+    quiver = build_quiver(op.skills, level, op.levels, reg.base(), reg.risks(), rule.quiver or None, rule.start or None)
+    runner = Runner(model=model, registry=reg, skills=op.skills, quiver=quiver, core=op.core, audit=st.audit,
+                    reason=f"unattended: alert {case} (rule {rule.name})", verifier=verifier, context_chars=context_chars)
+    runner.case = case
+    runner.on_problem = lambda text: notify(op, st, cfg, rule, "problem", {"case": case, "text": text})
+    runner.history = lambda value: cases.history(st.root, value, exclude=case)
+    if rule.read_first[0]:
+        runner.prefetch = [rule.read_first]
+    logged = reg.on_call
+
+    def on_call(rec: dict) -> None:
+        """A rule's own action, journaled with its result so release can undo it. One whose tool failed may still
+        have worked (it ran out of time, say): it stays on the books as unverified."""
+        logged(rec)
+        if rec.get("approval") == "rule" and act.pending and rec.get("status") in ("ok", "failed"):
+            J.append(st.root, case, "action", id=act.pending, state="done" if rec["status"] == "ok" else "unverified")
+            act.pending = ""
+    reg.on_call = on_call
+    return runner
+
+
+def _count_failures(st: State, led: dict, cfg: Config, failed: bool, out: Pass) -> None:
+    """After several runs in a row the model server failed, wait before trying more."""
+    led["failures"] = led.get("failures", 0) + 1 if failed else 0
     if led["failures"] >= cfg.model_failures_before_pause:
         led["paused_until"] = time.time() + cfg.pause_minutes * 60
         out.notes.append(f"the model server failed {led['failures']} times in a row: paused {cfg.pause_minutes:g} min")
         st.log("unattended_paused", failures=led["failures"], minutes=cfg.pause_minutes)
         led["failures"] = 0
-    pursued = ""
-    if rule.pursue is not None:
-        pursued = _pursue(op, st, cfg, rule, alert_id, alert, run, model, verifier, led, rehearse)
-    result = {"event": "result", "case": alert_id, "pursuit": pursued, "alert": alert_id, "rule": rule.name, "temperament": rule.temperament, "record": str(record),
-              "finished": iso(time.time()), "verdict": run.verdict, "confidence": run.confidence,
-              "needs_review": run.needs_review, "path": run.review.walk.as_dict(),
-              "second_opinion": {"verdict": run.second_verdict, "agreement": run.agreement},
-              "gaps": run.review.gaps, "auto_actions": act.done, "queued": act.queued, "error": run.error,
-              "scope_violations": run.scope_violations}
-    result_path = st.done / f"{alert_id}.result.json"
-    write_json(result_path, result)
-    claimed.replace(st.done / claimed.name)
-    cases.finish(st.root, alert_id, status="done", verdict=run.verdict, confidence=run.confidence,
-                 needs_review=run.needs_review, auto=len(act.done), queued=len(act.queued), result=str(result_path),
-                 pursuit=pursued)
-    st.log("unattended_run", case=alert_id, alert=alert_id, rule=rule.name, verdict=run.verdict,
-           confidence=run.confidence, auto=len(act.done), queued=len(act.queued), error=bool(run.error))
-    out.ran.append(claimed.name)
-    st.save(led)
-    if cfg.sink and "result" in cfg.notify:
-        sink(op, st, cfg, rule, result_path)
 
 
 def _pursue(op: Operator, st: State, cfg: Config, rule: Rule, case: str, alert: dict, run, model, verifier, led: dict,
