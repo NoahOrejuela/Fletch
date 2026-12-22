@@ -224,6 +224,9 @@ class Runner:
             out += [f'- [{e["id"]}:L{e["line"]}] {_short(e["quote"])}' for e in run.ledger]
         if read:
             out.append(read.strip("\n"))
+        # said plainly: without it a 9B took the ledger for its own notes and handed off again (5 of 6 first moves)
+        out.append(f"\nThis is stage {len(run.stages)}. You are working with the skill {run.stages[-1].skill} now: the "
+                   "earlier stage has already handed off to it.")
         return "\n".join(out)
 
     # -- checkpoint ----------------------------------------------------------------------------------------------

@@ -70,7 +70,8 @@ A stage ends in one of two ways:
   1. the next skill is in the quiver and not already used in this run (no ping-pong);
   2. the stage budget is not spent;
   3. the cited line exists in tool output of this run and contains one of the next skill's triggers. No exceptions;
-  4. from a skill with a decision tree, the next one has a tree too (0.15).
+  4. from a skill with a decision tree, the next one has a tree too (0.15): a tree always ends in a verdict, so leaving
+     it for a skill without one only gives up the check on that verdict, and any response with it.
 
   A failed check comes back to the model as an error it can fix. A passing handoff starts the next stage with a
   **fresh context**: the core rules, the new skill, the task, and the verified evidence ledger. Raw observations stay
@@ -396,6 +397,11 @@ the lines; the six later runs are too few to say more than that nothing here was
 - *The second opinion and the second key.* They ask different things: is the verdict right, is this action with this
   value right. The second key refused to block the approved jump host when the verdict was correct.
 - *Static bench mode.* Ten lines, and the only measure of what routing costs.
+
+**What removing something taught.** Taking `record_evidence` out made the 9B hand off again the moment it entered a
+second stage: in 5 of 6 replays of that turn, against none on 0.14. Bringing the tool back stopped it; so did one
+sentence saying which stage this is, which no prompt had ever said. The tool had been covering for a missing fact, so
+the fact went in and the tool stayed out. A removal is measured like an addition, or not at all.
 
 **Would go next, if nobody uses them.** They work and were asked for, so they stay until someone decides:
 `report build --interactive`, the `fingerprint` command (the report has the same section), and `improve`, which has not

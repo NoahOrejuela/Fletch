@@ -34,6 +34,8 @@ class TwoStageRun(OperatorCase):
         self.assertIn("# Active skill: fruitshell", system)
         self.assertNotIn("# Active skill: triage", system)
         self.assertIn("Handoff ledger", user)
+        self.assertIn("This is stage 2. You are working with the skill fruitshell now", user)
+        self.assertNotIn("This is stage", self.model.seen[0][0][1]["content"])
         self.assertIn("- [E1:L3] 2026-11-28T15:20:12Z wks07 Sysmon", user)
         self.assertEqual(len(self.model.seen[2][0]), 2)
 
