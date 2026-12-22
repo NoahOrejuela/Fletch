@@ -1,11 +1,11 @@
 """Checks on a final report, all deterministic, plus the optional independent second opinion.
 
-- review(): the verify-on-stop guard. Every Evidence bullet must name a record (E#) and quote text that is inside
-  it; a malicious verdict needs `min_evidence` independent lines; indicators must come from tool output; the
-  skill's sections must be there. The runner gives the model one turn to fix the gaps it lists.
+- review(): the verify-on-stop guard. Every Evidence bullet must name a line of tool output by its number (E2:L5);
+  a malicious verdict needs `min_evidence` different lines; indicators must come from tool output; the skill's
+  sections must be there. The runner gives the model one turn to fix the gaps it lists.
 - second_opinion(): a different model sees only the task and the raw evidence records, never the first report.
 - check_path(): the report's Path line walked against the skill's decision tree: every step a real branch, every
-  positive answer backed by a quoted record, the verdict the end node's own. A verdict the tree cannot reach is not
+  positive answer backed by a cited record, the verdict the end node's own. A verdict the tree cannot reach is not
   the skill's verdict, however well the rest is argued.
 - confidence(): high, medium or low from those results, and whether a human must review the finding."""
 
@@ -14,13 +14,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .evidence import IOC, LINE_REF, REF, Store
+from .evidence import IOC, LINE_REF, REF, Store, norm
 from .policy import CONFIDENCE
-from .skills import END_VERDICT, Skill, checks, flow, flow_start
+from .skills import Skill
 
 VERDICTS = ("malicious", "suspicious", "benign", "unknown")
 CORE_SECTIONS = ("Summary", "Evidence", "Verdict", "Next steps")
-QUOTE = re.compile(r'"([^"\n]{4,})"|“([^”\n]{4,})”|`([^`\n]{4,})`')
 BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 SECOND_OPINION_CHARS = 24_000
 
@@ -40,7 +39,7 @@ def read_verdict(report: str) -> str:
 
 
 def _header(name: str) -> re.Pattern:
-    return re.compile(rf"^\s*(?:#+\s*)?\**{re.escape(name)}\**\s*:?(?:\s*\*+)?", re.I)  # **Evidence:** too
+    return re.compile(rf"^\s*(?:#+\s*)?\**{re.escape(name)}(?![\w-])\**\s*:?(?:\s*\*+)?", re.I)  # **Evidence:** too
 
 
 def has_section(report: str, name: str) -> bool:
@@ -93,69 +92,78 @@ class Walk:
                 "missing": self.missing, "problems": self.problems}
 
 
-def check_path(report: str, skill: Skill, verdict: str, quoted: set[str], store: Store | None = None) -> Walk:
-    """Walk the report's last Path line through the skill's tree. `quoted` holds the record ids that verified Evidence
-    bullets quote: a positive answer must name one of them. With the store, a question's `Check:` pattern is held
+def _read_path(text: str) -> tuple[list[tuple[str, str, list[str]]], str]:
+    """([(node, answer, record ids)], the first part that is not a node). `Q1 yes [E2] -> Q2 no -> S1`"""
+    steps = []
+    for part in (p for p in ARROW.split(text) if p.strip(" `*_")):
+        m = STEP.match(part)
+        if not m:
+            return steps, part.strip()
+        answer = re.sub(r"\[?\bE\d{1,4}\b(?:\s*:?\s*L\d{1,5})?\]?", " ", m.group(2)).strip(" `*_.,:;()[]")
+        steps.append((m.group(1), " ".join(answer.lower().split()), [f"E{i}" for i in REF.findall(m.group(2))]))
+    return steps, ""
+
+
+def _shown(pattern: re.Pattern, store: Store) -> str:
+    """The first line of evidence a question's Check pattern matches, as `E1:L3 shows it: ...`, or ''."""
+    return next((f"{r.id}:L{n} shows it: {ln[:200]}" for r in store.records.values() if r.intact()
+                 for n, ln in enumerate(r.text.splitlines(), 1) if pattern.search(ln)), "")
+
+
+def check_path(report: str, skill: Skill, verdict: str, cited: set[str], store: Store | None = None) -> Walk:
+    """Walk the report's last Path line through the skill's tree. `cited` holds the record ids that the Evidence
+    bullets cite: a positive answer must name one of them. With the store, a question's `Check:` pattern is held
     against every line the tools returned: yes needs a line that matches, no must have none."""
-    tree = flow(skill.body)
+    tree = skill.tree
     if not tree:
         return Walk()
     w = Walk(checked=True)
     example = "e.g. `Path: Q1 yes [E2] -> Q2 no -> S1`"
+
+    def stop(why: str) -> Walk:
+        w.problems.append(why)
+        return w
     lines = PATH_LINE.findall(report)
     if not lines:
-        w.problems.append(f"there is no Path line: name every node you passed and the end node, {example}")
-        return w
+        return stop(f"there is no Path line: name every node you passed and the end node, {example}")
     w.text = lines[-1].strip(" `*_")
-    for seg in (s for s in ARROW.split(w.text) if s.strip(" `*_")):
-        m = STEP.match(seg)
-        if not m:
-            w.problems.append(f"'{seg.strip()[:40]}' in the Path line is not a node of {skill.name}")
-            return w
-        rest = m.group(2)
-        refs = [f"E{i}" for i in REF.findall(rest)]
-        answer = " ".join(re.sub(r"\[?\bE\d{1,4}\b\]?", " ", rest).strip(" `*_.,:;()[]").lower().split())
-        w.steps.append((m.group(1), answer, refs))
-    start = flow_start(tree)
-    if not w.steps or w.steps[0][0] != start:
-        w.problems.append(f"the Path must start at {start}, {example}")
-        return w
-    for i, (node, answer, refs) in enumerate(w.steps):
-        if node not in tree:
-            w.problems.append(f"{node} is not a node of {skill.name}")
-            return w
-        edges = tree[node]
-        if not edges:  # an end node: the walk stops here
-            if i != len(w.steps) - 1:
-                w.problems.append(f"{node} is an end node, but the Path goes on after it")
-                return w
-            w.end = node
+    w.steps, bad = _read_path(w.text)
+    if bad:
+        return stop(f"'{bad[:40]}' in the Path line is not a node of {skill.name}")
+    if not w.steps or w.steps[0][0] != tree.start:
+        return stop(f"the Path must start at {tree.start}, {example}")
+    for i, (name, answer, refs) in enumerate(w.steps):
+        after = w.steps[i + 1][0] if i + 1 < len(w.steps) else ""
+        node = tree.nodes.get(name)
+        if node is None:
+            return stop(f"{name} is not a node of {skill.name}")
+        if not node.edges:
+            if after:
+                return stop(f"{name} is an end node, but the Path goes on after it")
+            w.end = name
             break
-        if i == len(w.steps) - 1:
-            w.problems.append(f"the Path stops at {node}: follow it to an end node")
-            return w
-        taken = edges.get(answer) or next((t for a, t in edges.items() if answer.startswith(a)), "")
+        if not after:
+            return stop(f"the Path stops at {name}: follow it to an end node")
+        taken = node.edges.get(answer) or next((t for a, t in node.edges.items() if answer.startswith(a)), "")
         if not taken:
-            w.problems.append(f"at {node} the answer must be one of: {', '.join(edges)} (the Path says '{answer}')")
-            return w
-        nxt = w.steps[i + 1][0]
-        if nxt != taken:
-            w.problems.append(f"at {node}, '{answer}' leads to {taken}, not {nxt}")
-            return w
-        if store is not None and (pat := checks(skill.body)[0].get(node)) is not None and answer.split(" ")[0] in ("yes", "no"):
-            seen = next(((r.id, i, ln) for r in store.records.values() if r.intact()
-                         for i, ln in enumerate(r.text.splitlines(), 1) if pat.search(ln)), None)
-            if answer.startswith("yes") and seen is None:
-                w.problems.append(f"at {node} the answer is yes, but no line the tools returned shows it; search for it, "
-                                  "or answer from what the evidence does show")
-            elif answer.startswith("no") and seen is not None:
-                w.problems.append(f"at {node} the answer is no, but {seen[0]}:L{seen[1]} shows it: {seen[2][:200]}")
-        if answer.split(" ")[0] not in NO_EVIDENCE_ANSWERS and not set(refs) & quoted:
-            w.problems.append(f"after {node} {answer}, name the record that shows it, e.g. [E2], and quote that "
-                              "record in your Evidence")
-    if w.end and verdict and END_VERDICT[w.end[0]] != verdict:
-        w.problems.append(f"the Path ends at {w.end}, which is {END_VERDICT[w.end[0]]}, but the Verdict says "
-                          f"{verdict}: follow the tree, or correct the Path if a step was wrong")
+            return stop(f"at {name} the answer must be one of: {', '.join(node.edges)} (the Path says '{answer}')")
+        if after != taken:
+            return stop(f"at {name}, '{answer}' leads to {taken}, not {after}")
+        word = answer.split(" ")[0]
+        if node.check is not None and store is not None and word in ("yes", "no"):
+            shown = _shown(node.check, store)
+            if word == "yes" and not shown:
+                w.problems.append(f"at {name} the answer is yes, but no line the tools returned shows it; search for "
+                                  "it, or answer from what the evidence does show")
+            elif word == "no" and shown:
+                w.problems.append(f"at {name} the answer is no, but {shown}")
+        if word not in NO_EVIDENCE_ANSWERS and not set(refs) & cited:
+            w.problems.append(f"after {name} {answer}, name the record that shows it, e.g. [E2], and cite a line of "
+                              "it in your Evidence")
+    reached = tree.nodes[w.end].verdict if w.end else ""
+    if reached and verdict and reached != verdict:
+        w.problems.append(f"the Path ends at {w.end}, which is {reached}, but the Verdict says {verdict}: follow the "
+                          "tree, or correct the Path if a step was wrong")
     return w
 
 
@@ -163,8 +171,8 @@ def check_path(report: str, skill: Skill, verdict: str, quoted: set[str], store:
 class Review:
     verdict: str = ""
     gaps: list[str] = field(default_factory=list)
-    cited: list[dict] = field(default_factory=list)  # {"id", "quote"} for every grounded bullet
-    corroboration: int = 0  # distinct evidence lines behind the verdict
+    cited: list[dict] = field(default_factory=list)  # {"id", "line", "quote"} for every line the Evidence cites
+    corroboration: int = 0  # distinct log lines behind the verdict (one read twice is still one)
     missing_sections: list[str] = field(default_factory=list)
     ungrounded: list[str] = field(default_factory=list)
     walk: Walk = field(default_factory=Walk)
@@ -179,16 +187,6 @@ class Review:
         return self.gaps + [f"Path: {p}" for p in self.walk.problems]
 
 
-def quoted(bullet: str) -> list[str]:
-    """Every quoted span in a bullet, longest first. A log line quoted whole often holds double quotes of its own
-    (ScriptBlock="..."); read up to the first inner quote, it would keep only the line's start, which verifies but
-    says nothing. The longest span the record holds is the one cited."""
-    marks = [i for i, ch in enumerate(bullet) if ch == '"']
-    spans = {bullet[i + 1:j] for a, i in enumerate(marks[:40]) for j in marks[a + 1:40] if j - i > 4}
-    spans |= {next(g for g in m.groups() if g) for m in QUOTE.finditer(bullet)}
-    return sorted((s for s in spans if s.strip() and "\n" not in s), key=len, reverse=True)
-
-
 def review(report: str, skill: Skill, store: Store, task: str) -> Review:
     r = Review(verdict=read_verdict(report))
     sections = tuple(dict.fromkeys(CORE_SECTIONS + skill.report_sections))
@@ -197,35 +195,18 @@ def review(report: str, skill: Skill, store: Store, task: str) -> Review:
     r.missing_sections = [s for s in sections if not has_section(report, s)]
     if r.missing_sections:
         r.gaps.append("missing sections: " + ", ".join(r.missing_sections))
-    lines: set[tuple[str, int, str]] = set()
+    lines: set[str] = set()
     for n, bullet in enumerate(evidence_lines(report, sections), 1):
         refs = [m.group(0) for m in LINE_REF.finditer(bullet)]
-        if refs:  # cited by line number: the line itself is the quote, checked by looking it up
-            found = [store.resolve(ref) for ref in refs]
-            if not any(f[0] for f in found):
-                r.gaps.append(f"Evidence bullet {n}: {refs[0]} is not a line of that output. Use the L number shown "
-                              "beside the line")
-                continue
-            for rid, num, line in (f for f in found if f[0]):
-                r.cited.append({"id": rid, "quote": line, "line": num})
-                lines.add((rid, num - 1, ""))
-            continue
-        ids = [f"E{i}" for i in REF.findall(bullet)]
-        quotes = quoted(bullet)
-        if not ids:
-            r.gaps.append(f"Evidence bullet {n} names no record: start it with the id, e.g. [E2]")
-            continue
-        if not quotes:
-            r.gaps.append(f"Evidence bullet {n} quotes nothing: put the exact text from {ids[0]} in double quotes")
-            continue
-        hit = next(((i, q) for i in ids for q in quotes if store.holds(i, q)), None)
-        if hit is None:
-            r.gaps.append(f"Evidence bullet {n}: the quote is not in {', '.join(ids)}. Copy it exactly from that output")
-            continue
-        rid, quote = hit
-        r.cited.append({"id": rid, "quote": quote})
-        line = store.get(rid).line_of(quote)
-        lines.add((rid, line, "" if line >= 0 else quote.lower()))
+        found = [f for f in map(store.resolve, refs) if f[0]]
+        if not refs:
+            r.gaps.append(f"Evidence bullet {n} cites no line: start it with the record and the L number shown beside "
+                          f"the line. There are {store.ranges()}")
+        elif not found:
+            r.gaps.append(f"Evidence bullet {n}: {refs[0]} is not a line of any output. There are "
+                          f"{store.ranges()}")
+        r.cited += [{"id": rid, "line": num, "quote": line} for rid, num, line in found]
+        lines |= {norm(line) for _, _, line in found}
     r.corroboration = len(lines)
     if not r.cited:
         r.gaps.append("no Evidence bullet is backed by tool output")
@@ -272,24 +253,8 @@ def merge_report(old: str, new: str, names: tuple[str, ...]) -> str:
     return "\n".join(out).strip()
 
 
-def with_found(report: str, found: list[dict], names: tuple[str, ...]) -> str:
-    """The evidence the model recorded as it worked, as Evidence bullets, unless the report already cites that line."""
-    parts = split_sections(report, names)
-    low = "\n".join(t for n, t in parts if n == "Evidence").lower()  # a line cited only in the Path is not Evidence
-    missing = [f for f in found if f"{f['id']}:l{f['line']}".lower() not in low]
-    if not missing:
-        return report
-    bullets = "\n".join(f'- [{f["id"]}:L{f["line"]}] ' + (f["why"] if f.get("why") else f["quote"][:90])
-                        for f in missing)
-    if any(n == "Evidence" for n, _ in parts):
-        return "\n".join(t.rstrip() + "\n" + bullets if n == "Evidence" else t for n, t in parts).strip()
-    at = next((i for i, (n, _) in enumerate(parts) if n in ("Path", "Verdict")), len(parts))
-    parts.insert(at, ("Evidence", "Evidence:\n" + bullets))
-    return "\n".join(t for _, t in parts if t).strip()
-
-
-def gaps_note(r: Review) -> str:
-    return ("[harness] Your report cannot be accepted yet:\n" + "\n".join(f"- {g}" for g in r.all_gaps) +
+def gaps_note(gaps: list[str]) -> str:
+    return ("[harness] Your report cannot be accepted yet:\n" + "\n".join(f"- {g}" for g in gaps) +
             '\nFix these, using tools if you need more evidence. Write only the sections that change (for example just '
             'the Path line, or one Evidence bullet): the rest of your report is kept. Evidence bullets cite a line by '
             'its number: - [E2:L5] why it matters.')

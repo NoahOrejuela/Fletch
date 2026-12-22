@@ -27,6 +27,7 @@ import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .audit import entries
 from .audit import verify as verify_audit
 from .evidence import IOC, digest, norm
 from .fingerprint import Intel
@@ -148,7 +149,30 @@ def _when(line: str, year: int) -> tuple[str, str] | None:
     return None
 
 
-def build_facts(case: Case, operator) -> Facts:
+def _actions(n: int, run: dict, tools: dict, state: Path | None) -> list[tuple[str, dict, str, str]]:
+    """(tool, args, status, how) for every change and probe of a run. An unattended run belongs to a case, and most of
+    what is done for a case happens after its run ends (pursuit, approvals, expiry, release): the audit log has all of
+    it, so it is read there. Any other run is its own record."""
+    if run.get("case") and state is not None:
+        return [(e.get("tool", ""), e.get("args") or {}, e.get("status", ""),
+                 f"case {run['case']}, {e['approval_by'] if e.get('approval_by') else 'by its rule'}, {e.get('t', '')[:16]}Z")
+                for e in entries(Path(state) / "audit.jsonl")
+                if e.get("kind") == "tool" and e.get("case") == run["case"] and e.get("risk") != "read"]
+    out = []
+    for st in run.get("stages", []):
+        events = st.get("events", [])
+        for e, after in zip(events, events[1:] + [{}]):
+            tool = tools.get(e.get("name")) if e["kind"] == "call" else None
+            if tool and tool.risk != "read":
+                status = after.get("status", "") if after.get("kind") == "result" else ""
+                out.append((e["name"], e.get("args") or {}, status, f"run R{n}, {tool.risk}"))
+    return out
+
+
+NOT_RUN = {"dry_run": "not executed, shadow mode", "denied": "not approved", "queued": "queued for a person"}
+
+
+def build_facts(case: Case, operator, state: Path | None = None) -> Facts:
     records = case.records()
     cited: dict[str, list[str]] = {}
     for n, run in enumerate(case.runs, 1):
@@ -182,22 +206,15 @@ def build_facts(case: Case, operator) -> Facts:
                 assets.add(token.strip(".").lower())
     executed, simulated = [], []
     for n, run in enumerate(case.runs, 1):
-        for st in run.get("stages", []):
-            events = st.get("events", [])
-            for i, e in enumerate(events):
-                if e["kind"] != "call":
-                    continue
-                tool = tools.get(e["name"])
-                for a, spec in (tool.args.items() if tool else []):
-                    if spec.get("scope") and (e.get("args") or {}).get(a):
-                        assets.add(str(e["args"][a]).lower())
-                result = events[i + 1] if i + 1 < len(events) and events[i + 1]["kind"] == "result" else {}
-                if tool and tool.risk != "read":
-                    line = f"{e['name']} {json.dumps(e.get('args'), ensure_ascii=False)} (run R{n}, {tool.risk})"
-                    if result.get("status") == "ok":
-                        executed.append(line)
-                    elif result.get("status") in ("dry_run", "denied"):
-                        simulated.append(f"{line}: {'not executed, shadow mode' if result['status'] == 'dry_run' else 'not approved'}")
+        for name, args, status, how in _actions(n, run, tools, state):
+            for a, spec in (tools[name].args.items() if name in tools else []):
+                if spec.get("scope") and args.get(a):
+                    assets.add(str(args[a]).lower())
+            line = f"{name} {json.dumps(args, ensure_ascii=False)} ({how})"
+            if status in ("ok", "failed"):
+                executed.append(line + ("" if status == "ok" else ": the tool reported a failure"))
+            elif status in NOT_RUN:
+                simulated.append(f"{line}: {NOT_RUN[status]}")
 
     indicators: dict[str, list[str]] = {}
     for key in cited:
@@ -471,7 +488,7 @@ def build(case_path: str | Path, operator, *, model=None, interactive: bool = Fa
           ask=input, say=print) -> tuple[str, dict]:
     """(markdown, json record). model None: narrative sections are left for the analyst."""
     case = Case.load(case_path)
-    facts = build_facts(case, operator)
+    facts = build_facts(case, operator, state)
     drafts: dict[str, Draft] = {}
     for key in SECTIONS:
         if model is None:

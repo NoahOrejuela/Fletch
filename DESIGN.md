@@ -34,19 +34,17 @@ folder stays readable by other runtimes.
 |---|---|
 | `name` | Must equal the folder name. `a-z`, digits, `-`. |
 | `description` | One line: what it is for. Shown in the quiver index. |
-| `kind` | `procedure` (default), `router` (the first stage: reads evidence, picks a procedure), `method` (a short analysis method other skills include with `uses`; never drawn on its own). |
+| `kind` | `procedure` (default) or `router` (the first stage: reads evidence, picks a procedure). |
 | `triggers` | Evidence markers. A checkpoint draw of this skill must cite an evidence line containing one. |
 | `tools` | Operator tool names this skill needs. It never defines tools. |
 | `min_temperament` | Lowest temperament at which the skill may be in a quiver. |
-| `fallback` | The skill to switch to when this one stalls. Exempt from the trigger citation. |
-| `uses` | Method skills whose text is appended to this one. |
 | `report_sections` | Sections the final report must contain when this skill ends the run. |
 | `version` | `1`, `1.2` or `1.2.3`. Logged with every stage and copied into findings. |
 | `min_evidence` | Independent evidence lines a `malicious` verdict needs when this skill ends the run (1-5, default 2). |
 | `attack` | ATT&CK technique ids (`T1059.001`) copied into findings as declared. |
 
-`fletch skills --lint` checks every skill against the tool registry and temperaments: unknown tools, missing
-fallbacks, methods with triggers, triggers too short to mean anything, decision-flow branches to missing nodes.
+`fletch skills --lint` checks every skill against the tool registry and temperaments: unknown tools, triggers too
+short to mean anything, decision-flow branches to missing nodes, responses that could not be carried out.
 
 ## The quiver: static ceiling
 
@@ -67,19 +65,20 @@ local server can reuse its work on the unchanged prefix.
 A stage ends in one of two ways:
 
 - **Final report.** The model replies without a tool call. The run ends.
-- **Handoff.** The model calls `handoff` with the evidence it has, a summary, the next skill, and one evidence line
-  that justifies it. Code checks, in order:
-  1. the next skill is in the quiver, drawable (not a method), and not already used in this run (no ping-pong);
+- **Handoff.** The model calls `handoff` with a summary, the next skill, the line that justifies it, and any other
+  lines to carry, all by number. Code checks, in order:
+  1. the next skill is in the quiver and not already used in this run (no ping-pong);
   2. the stage budget is not spent;
-  3. every evidence quote appears verbatim in some tool output of this run;
-  4. the cited line appears verbatim in tool output and contains one of the next skill's triggers;
-     except when the stage has stalled and the next skill is the active skill's `fallback`.
+  3. the cited line exists in tool output of this run and contains one of the next skill's triggers. No exceptions;
+  4. from a skill with a decision tree, the next one has a tree too (0.15): a tree always ends in a verdict, so leaving
+     it for a skill without one only gives up the check on that verdict, and any response with it.
 
   A failed check comes back to the model as an error it can fix. A passing handoff starts the next stage with a
   **fresh context**: the core rules, the new skill, the task, and the verified evidence ledger. Raw observations stay
   in the run record and still count for later citation checks.
 
-A stage **stalls** after three failed tool calls in a row. The harness interrupts once and names the fallback.
+A stage **stalls** after three failed tool calls in a row. The harness says so once; after three more it closes the
+tools and takes the report.
 
 ### Why not free swapping
 
@@ -103,7 +102,7 @@ Free swapping will exist only as a bench mode, to measure this choice rather tha
 | Source | Trusted as |
 |---|---|
 | `operator/` (core.md, skills, tools.toml, temperament.toml) | Instructions and limits. Written by the operator only. |
-| Tool output, logs, alert fields | Evidence. Never instructions. Quotes must match the named record exactly. |
+| Tool output, logs, alert fields | Evidence. Never instructions. A claim counts only if it names a line that exists. |
 | The second model | An opinion. It can raise confidence or send a finding to a person; it never changes the verdict. |
 | The model's handoff | A request, checked by code before it takes effect. |
 | Skill packs from GitHub (later) | Instructions, so pinned by full commit SHA and fingerprinted. |
@@ -126,17 +125,17 @@ Adopted from the methodology in dos Santos, *AI Harness Engineering for Cybersec
 doi:10.20944/preprints202612.0388.v1, Dec 2026; not peer reviewed), adapted for defensive work on small models.
 
 - **Evidence store.** Every successful tool output is a record `E1, E2...` with its command, time and SHA-256 taken
-  when it was recorded. The model sees the id with the output. A quote counts only if it is inside the record it
-  names and the record still matches its hash. Dry runs and failed calls are never evidence.
+  when it was recorded. The model sees the id with the output. A cited line counts only if it exists
+  and the record still matches its hash. Dry runs and failed calls are never evidence.
 - **Verify-on-stop.** A final report is reviewed by code before it is accepted: every Evidence bullet must name a
-  record and quote text inside it; a `malicious` verdict needs `min_evidence` (skill field, default 2) independent
-  evidence lines (distinct lines of tool output); indicators must come from tool output; the skill's sections must be
+  line of tool output; a `malicious` verdict needs `min_evidence` (skill field, default 2) independent
+  evidence lines (different log lines; one read twice is one); indicators must come from tool output; the skill's sections must be
   there. The model gets one turn, with the exact gaps listed and its tools still available, to fix them. A report
   that still has gaps is kept but marked unverified.
 - **Decision path (0.9).** A skill whose body is a decision tree (question nodes `Q1`, step nodes such as `D1`, end
   nodes `M`/`S`/`B`/`U` that carry their verdict) asks for a `Path:` line naming every node passed and each answer.
   Code walks it: it must start at the first question, follow a real branch at every step and stop on an end node;
-  every answer other than `no` or `missing` must name a record that a verified Evidence bullet quotes; and the
+  every answer other than `no` or `missing` must name a record that an Evidence bullet cites; and the
   Verdict must be the end node's. Its problems join the same repair turn. A path still wrong after it does not make
   the report unverified (its claims may all be grounded), but the verdict is then the model's, not the skill's:
   confidence is capped at medium and the finding goes to a person. Lint refuses trees that cannot be walked (a
@@ -152,7 +151,7 @@ doi:10.20944/preprints202612.0388.v1, Dec 2026; not peer reviewed), adapted for 
   model-server failure are flagged for human review (CLI exit code 4). A disagreement never lowers the verdict
   toward benign; it goes to a person.
 - **findings.json** beside each run record: verdict, verified, confidence, review flag, second opinion, the cited
-  records with their hashes and quotes, indicators that tool output contains, skill versions, and ATT&CK ids copied
+  records with their hashes and lines, indicators that tool output contains, skill versions, and ATT&CK ids copied
   from the skills' `attack` field (declared, not inferred).
 
 ## Scope (0.2)
@@ -355,9 +354,9 @@ less, and code checks more.
 
 - **Lines by number.** Tool output is shown with numbered lines; the model cites `E2:L5` in handoffs, Evidence and
   the Path, and code looks the line up. This also closes the class of bug where a retyped quote was cut or changed
-  (a log line quoted whole, with quotes of its own). Quotes still work. Carried lines are shown cut to 90 characters:
+  (a log line quoted whole, with quotes of its own). Carried lines are shown cut to 90 characters:
   their number is what counts, and a model copies what it is shown.
-- **record_evidence.** Lines kept as they are found become the report's Evidence and travel with a handoff.
+- **record_evidence.** Lines kept as they were found became the report's Evidence. Removed in 0.15: it added turns.
 - **Section repairs.** A report sent back is fixed by sending only the sections that change; the rest is laid back.
 - **read_first.** Files the task names are read by code before the first turn, and shown in every stage.
 - **Check: patterns.** A question can say what its yes looks like in the evidence; code holds the answer against
@@ -371,6 +370,64 @@ less, and code checks more.
   pursuit gate and any `review_below = "high"` setting rest on more than two models' agreement.
 - **case_history.** In unattended runs, earlier cases that mention a value, with their verdicts.
 - **Speed in the record.** `run_end` logs tokens written, model seconds and tokens per second.
+
+## Less harness (0.15)
+
+The question asked of every feature: does it measurably help the models it runs with, or does it enforce a boundary? The
+evidence is reading every line, and the 24 recorded runs of Qwen3.5 4B and 9B: 18 bench runs made on 0.8, three
+end-to-end runs on 0.13 and three on 0.14. Every refused handoff in them is from the 0.8 runs, before 0.14 numbered
+the lines; the six later runs are too few to say more than that nothing here was missed in them.
+
+**Removed**
+
+| What | Why |
+|---|---|
+| Quoted text as a citation | 27 of 36 refused handoffs were a quote retyped slightly wrong. 0.14 added line numbers and kept quotes beside them; no 0.14 run needed one. The closest-line hint, quote dropping, wrong-id repair and quote-mark folding were all there to soften that. A number is either a line or it is not. |
+| `record_evidence` | Added in 0.14 to save writing. On the same alert the run went from 3 model turns to 7 and was no faster: each call is a turn, and the report and the handoff cite the same lines anyway. |
+| `fallback` | Declared by four skills, used in no run, and an exemption from the one rule every other handoff obeys. |
+| `uses`, method skills | One method existed and every skill used it. Its text is in core.md. |
+| The nudge toward a skill with no decision tree | It exists to apply a skill's policy; such a skill has none. 8 of the other 9 refusals, and 5 of the 11 repair turns in part, were about `ir-malware-host`, whose triggers are on nearly every EDR line. |
+| Pursue `order`, `second_key` | Their only effect was to preserve evidence later or to ask the second key less often. |
+
+**Kept, and why**
+
+- *The one repair turn.* 11 of 24 runs were sent back once; 5 came out clean. It lists specific failures and happens once.
+- *The path check and `Check:` patterns.* The only thing that caught the benign twin when both models called it malicious.
+- *The stall stop.* It has closed one run in 24, but without it one run spent all 20 steps on the same refusal.
+- *The second opinion and the second key.* They ask different things: is the verdict right, is this action with this
+  value right. The second key refused to block the approved jump host when the verdict was correct.
+- *Static bench mode.* Ten lines, and the only measure of what routing costs.
+
+**What removing something taught.** Taking `record_evidence` out made the 9B hand off again the moment it entered a
+second stage: in 5 of 6 replays of that turn, against none on 0.14. Bringing the tool back stopped it; so did one
+sentence saying which stage this is, which no prompt had ever said. The tool had been covering for a missing fact, so
+the fact went in and the tool stayed out. A removal is measured like an addition, or not at all.
+
+**Before and after.** Same machine (two CPU cores, llama.cpp), same time limits, one run of each, so these are readings
+and not rates:
+
+| Run | 0.14 | 0.15 |
+|---|---|---|
+| Attack end to end, 9B, to verdict | 22.8 min, 7 turns (24.0 and 3 in an earlier build) | 12.4 min, 2 turns; contained and verified |
+| Its benign twin end to end, 9B | malicious, 32.2 min, 15 turns | suspicious (right), 28.3 min, 3 turns |
+| Bench 15 FRUITSHELL, 9B | pass, 15.5 min, 3 steps | pass, 11.5 min, 4 steps |
+| Bench 16 its twin, 9B | right verdict, report left out a file name, 13.1 min, 5 steps | pass, 16.0 min, 8 steps |
+| Bench 02 brute force that got in, 9B | pass, 24.5 min (other work running), 6 steps | pass, 9.5 min, 5 steps |
+| Bench 15, 4B | pass, unverified report, 13.8 min, 5 steps | pass, verified, 16.4 min, 8 steps (10.3 and 5 one commit earlier) |
+| Bench 02, 4B | pass, 8.3 min, 5 steps, 1 refusal | pass, 10.3 min, 9 steps, 5 refusals |
+
+The 9B is better off. The 4B gets the same verdicts with more refused handoffs: it tends to copy the example line number
+from the prompt. On the way, 0.15 was worse than 0.14 on the twin in two builds, which is how the two rules above
+(no leaving a tree, say which stage this is) were found.
+
+**Would go next, if nobody uses them.** They work and were asked for, so they stay until someone decides:
+`report build --interactive`, the `fingerprint` command (the report has the same section), and `improve`, which has not
+yet been shown to raise a held-out score.
+
+**Looking again, not remembering.** Most of the bugs found on the way had one shape: a state written once was trusted
+later. A resumed case said "each verified" from old checks; an expiry took "no result recorded" for "already undone"; a
+tool that timed out was written off as having done nothing. The rule now: what is in effect is read from its check, and
+a change that may have happened is treated as if it did.
 
 ## Roadmap
 
@@ -392,7 +449,8 @@ less, and code checks more.
 | next | Per-framework skills from each framework's source-code signals (home folders, config keys, process trees), with bench scenarios built from the project's test captures and benign data. |
 | 0.4 | Improver: reflective, itemized edits to skill notes, gated on training scenarios, held-out test split, rejected-edit buffer, leak checks, revert. |
 | 7 | Plugins and skill packs from GitHub, MCP over stdio. Optional OS sandbox per tool (bubblewrap). |
-| 0.14 (this) | Lines cited by number, `record_evidence`, section repairs, `read_first`, `Check:` patterns on questions, tree-aware second opinion skipped when the path fails, `case_history`, speed in `run_end`. |
+| 0.14 | Lines cited by number, `record_evidence`, section repairs, `read_first`, `Check:` patterns on questions, tree-aware second opinion skipped when the path fails, `case_history`, speed in `run_end`. |
 | 0.13 | Pursuit: the gate, scope, preserve, contain, verify, the eleven-step action pipeline, a second-key model, caps and drift, rechecks for returned activity; the case journal with crash recovery, `case release` and `show --plan`; rule actions journaled; `case rehearse`; `report_problem` in unattended runs; attach a second alert to an open case; doctor reminders. |
 | next | Escalation and a vetted tool catalog for confident suspicious verdicts. |
+| 0.15 (this) | Less harness: one way to cite, one tree parser, `record_evidence`, `fallback`, `uses` and method skills, and the pursue options `order` and `second_key` removed; `rules.py`, `state.py`, `notify.py` and `tree.py` split out; pursuit pauses in one place; resume looks again; silent failures fixed (tests/test_robustness.py). |
 | later | Model tier per stage (a small model for triage, a larger one for procedures); resume a run from its last handoff; fenced-JSON text tool protocol; `doctor`. |

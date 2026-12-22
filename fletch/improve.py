@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import datetime
 import json
-import re
 import shutil
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -58,7 +57,7 @@ Rules for every bullet:
 - One line, at most 300 characters, plain text: a method, a check, a format rule or a common pitfall.
 - Never name values from these incidents (addresses, hosts, accounts, file names, domains, hashes). They are only
   examples; a note that names them memorises an answer instead of teaching a method, and is refused.
-- Never weaken the harness: no advice to skip evidence, quotes, record ids, scope, or the final report format.
+- Never weaken the harness: no advice to skip evidence, line numbers, scope, or the final report format.
 - Prefer replacing or removing a weak bullet over adding when the notes are long. Do not repeat a rejected edit.
 
 Reply with JSON only:
@@ -128,7 +127,7 @@ def pick_skill(score: Score, scenarios, skills, only: str = "", skip: set[str] =
         return only
     counts = Counter(blame(t, scenarios, skills) for t in score.failing)
     for name, _ in counts.most_common():
-        if name in skills and name not in skip and skills[name].kind != "method":
+        if name in skills and name not in skip:
             return name
     return ""
 

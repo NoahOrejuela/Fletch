@@ -3,8 +3,9 @@
 # approval:  per class, auto | ask | deny. "ask" needs a terminal; with none it is a no.
 # Limits are shared by every stage of a run. max_stages caps how many skills one run may draw.
 # review_below: findings whose confidence is below this (low | medium | high) are flagged for human review.
-#   Confidence is high when the report is verified and a second model agrees, medium when verified alone,
-#   low otherwise. A disagreement between models always goes to review.
+#   high: the report is verified, a second model agrees, and the Path walks the skill's decision tree to the verdict;
+#   medium: verified, but one of those is missing (a skill with no tree never gets past medium); low: unverified, or
+#   the models disagree. A disagreement always goes to review.
 
 default = "low"   # must stay above the first [section]
 

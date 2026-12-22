@@ -10,11 +10,11 @@ from fletch.notes import Edit, EditError, Notes, apply, for_prompt, leak_tokens
 
 from helpers import OperatorCase
 
-GOOD_NOTE = "Before the report, check each quote against the record id you cite; copy the quote from that record."
-VERDICTS = {"wks07_revshell.log": ("malicious", ["DestinationIp=203.0.113.66 DestinationPort=443",
-                                                 "TCPClient('203.0.113.66',443)"]),
-            "wks07_odd_text.log": ("suspicious", ["Compress-Archive -DestinationPath C:\\ProgramData\\dl.zip",
-                                                  "C:\\ProgramData\\dl.zip"])}
+GOOD_NOTE = "Before the report, look again at each line you cite and say what it shows, by its number."
+VERDICTS = {"wks07_revshell.log": ("malicious", [("L3", "powershell connected to 203.0.113.66"),
+                                                 ("L2", "a raw TCP client to 203.0.113.66")]),
+            "wks07_odd_text.log": ("suspicious", [("L2", "downloads zipped to C:\\ProgramData\\dl.zip"),
+                                                  ("L3", "C:\\ProgramData\\dl.zip written")])}
 
 
 class FakeTarget:
@@ -30,16 +30,16 @@ class FakeTarget:
         if "# Active skill: triage" in system:
             if not outputs:
                 return Reply("", [call("read_log", file=log)])
-            trigger = next(l for l in outputs[0].splitlines() if "ScriptBlock=" in l)
+            trigger = "E1:" + next(l for l in outputs[0].splitlines() if "ScriptBlock=" in l).split(":")[0]
             return Reply("", [call("handoff", summary="powershell", next_skill="fruitshell", cite=trigger,
                                    evidence=[])])
         if not outputs:
             return Reply("", [call("read_log", 1, file=log)])
         rid = re.match(r"\[(E\d+)\]", outputs[-1]).group(1)
-        verdict, quotes = VERDICTS[log]
+        verdict, lines = VERDICTS[log]
         if GOOD_NOTE not in system:
-            return Reply(f"Summary: looked fine.\nEvidence:\n- [{rid}] \"{quotes[0]}\"\nVerdict: benign\nNext steps:\n- [read] none")
-        bullets = "\n".join(f"- [{rid}] \"{q}\" - seen" for q in quotes)
+            return Reply(f"Summary: looked fine.\nEvidence:\n- [{rid}:{lines[0][0]}] seen\nVerdict: benign\nNext steps:\n- [read] none")
+        bullets = "\n".join(f"- [{rid}:{n}] {what}" for n, what in lines)
         return Reply(f"Summary: {verdict}.\nEvidence:\n{bullets}\nVerdict: {verdict}\nNext steps:\n- [read] collect")
 
 
@@ -84,7 +84,7 @@ class ImproverCase(OperatorCase):
         self.improver(FakeReflector(GOOD_NOTE)).run(rounds=1)
         op = config.load(self.root)
         from fletch.skills import render
-        text = render(op.skills["fruitshell"], op.skills)
+        text = render(op.skills["fruitshell"])
         self.assertIn(f"- {GOOD_NOTE}", text)
         self.assertNotIn("[N1]", text)
 

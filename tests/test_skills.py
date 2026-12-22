@@ -3,7 +3,8 @@ from pathlib import Path
 
 from fletch import config
 from fletch.policy import PolicyError, build_quiver
-from fletch.skills import SkillError, flow_problems, lint, load, parse, render
+from fletch.tree import parse as parse_tree
+from fletch.skills import SkillError, lint, load, parse, render
 
 from helpers import OperatorCase
 
@@ -59,31 +60,32 @@ class Parse(unittest.TestCase):
 
     def test_flow_branches(self):
         body = "Q1  q?\n    yes -> M1    no -> B2\nM1  malicious\nB1  benign"
-        self.assertEqual(flow_problems(body), ["branch to missing node B2", "node B1 is never reached from any question"])
-        self.assertEqual(flow_problems("no flow here -> Q9"), [])
+        self.assertEqual(parse_tree(body).lint(), ["branch to missing node B2", "node B1 is never reached from any question"])
+        self.assertEqual(parse_tree("no flow here -> Q9").lint(), [])
 
 
 class Lint(unittest.TestCase):
     def test_problems(self):
         sk = {
-            "a": parse(fm("name: a", "description: d", "triggers: [ps]", "tools: [nope]", "fallback: zz",
-                          "uses: [b]", "min_temperament: extreme"), Path("a")),
+            "a": parse(fm("name: a", "description: d", "triggers: [ps]", "tools: [nope]",
+                          "min_temperament: extreme"), Path("a")),
             "b": parse(fm("name: b", "description: d"), Path("b")),
-            "m": parse(fm("name: m", "description: d", "kind: method", "triggers: [abcd]"), Path("m")),
         }
-        problems = "\n".join(lint(sk, {"read_log"}, ["low", "high"]))
-        for expected in ("unknown tool 'nope'", "fallback 'zz' does not exist", "uses 'b', which is not a method",
-                         "unknown min_temperament", "shorter than", "skills/b: a procedure needs triggers",
-                         "skills/m: a method has only a body"):
+        problems = "\n".join(lint(sk, {"read_log": None}, ["low", "high"]))
+        for expected in ("unknown tool 'nope'", "unknown min_temperament", "shorter than",
+                         "skills/b: a procedure needs triggers"):
             self.assertIn(expected, problems)
 
-    def test_render_includes_methods_notes_and_sections(self):
-        sk = {"a": parse(fm("name: a", "description: d", "triggers: [abcd]", "uses: [m]",
-                            "report_sections: [Summary]"), Path("a")),
-              "m": parse(fm("name: m", "description: d", "kind: method", body="Method text."), Path("m"))}
-        text = render(sk["a"], sk)
-        self.assertIn("Method text.", text)
-        self.assertIn("must have these sections: Summary", text)
+    def test_render_names_the_sections_the_report_needs(self):
+        a = parse(fm("name: a", "description: d", "triggers: [abcd]", "report_sections: [Summary]"), Path("a"))
+        self.assertIn("must have these sections: Summary", render(a))
+
+    def test_what_0_15_removed_is_named_with_what_to_do(self):
+        for line, want in (("fallback: b", "'fallback' was removed in 0.15; delete the line"),
+                           ("uses: [b]", "'uses' was removed in 0.15; delete the line"),
+                           ("kind: method", "put what every skill needs in core.md")):
+            with self.subTest(line), self.assertRaisesRegex(SkillError, want):
+                parse(fm("name: a", "description: d", line), Path("a"))
 
 
 class Quivers(OperatorCase):

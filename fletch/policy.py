@@ -72,13 +72,9 @@ def load_temperaments(path: str | Path) -> dict[str, Temperament]:
 
 @dataclass(frozen=True)
 class Quiver:
-    skills: dict[str, Skill]  # drawable skills of this run (methods are reached only through `uses`)
+    skills: dict[str, Skill]  # drawable skills of this run
     entry: str  # the first stage's skill
     ceiling: frozenset[str]  # every tool this run can ever see
-
-    def index(self) -> str:
-        """One line per drawable skill, for the prompt."""
-        return "\n".join(f"- {s.name}: {s.description}" for s in self.skills.values() if s.kind != "router")
 
 
 def build_quiver(skills: dict[str, Skill], temperament: Temperament, levels: dict[str, Temperament],
@@ -90,14 +86,12 @@ def build_quiver(skills: dict[str, Skill], temperament: Temperament, levels: dic
         return not s.min_temperament or levels[s.min_temperament].rank <= temperament.rank
 
     if names is None:
-        chosen = [s for s in skills.values() if s.kind != "method" and allowed(s)]
+        chosen = [s for s in skills.values() if allowed(s)]
     else:
         chosen = []
         for n in names:
             if n not in skills:
                 raise PolicyError(f"no skill named '{n}'")
-            if skills[n].kind == "method":
-                raise PolicyError(f"'{n}' is a method: it is included by the skills that use it, not drawn")
             if not allowed(skills[n]):
                 raise PolicyError(f"'{n}' needs temperament {skills[n].min_temperament} or higher")
             chosen.append(skills[n])

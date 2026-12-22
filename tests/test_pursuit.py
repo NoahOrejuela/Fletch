@@ -10,7 +10,9 @@ from unittest import mock
 from fletch import cases, config, doctor
 from fletch import journal as J
 from fletch import pursuit
+from fletch import notify
 from fletch import unattended as u
+from fletch.rules import config_problems
 from fletch.model import ModelError, Reply, ScriptedModel, call
 
 from helpers import OperatorCase, report, tools
@@ -83,7 +85,7 @@ class Base(OperatorCase):
 
     def watch(self, **kw):
         make, ver = kw.pop("models", None) or self.models()
-        with mock.patch.object(u, "_clock", self.clock.clock), mock.patch.object(u, "_sleep", self.clock.sleep):
+        with mock.patch.object(notify, "clock", self.clock.clock), mock.patch.object(notify, "sleep", self.clock.sleep):
             return u.watch_once(self.op(), self.state, make, ver, **kw)
 
     def case(self, name="a1"):
@@ -204,11 +206,104 @@ class Gate(Base):
         self.alert("a2")
         out = self.watch(models=(lambda: self.fail("no run for an attached alert"), None))
         self.assertIn("attached to case a1", out.skipped[0])
-        self.assertEqual(self.case().attached, ["a2"])
+        self.assertEqual([e["alert"] for e in self.case().events if e["event"] == "attached"], ["a2"])
         self.assertIn("ATTACH", self.labels())
 
 
+class Guard(Base):
+    """Each check an action passes before it runs, on its own: most are backed by another further on (the notice also
+    listens for STOP, the registry also checks scope), which would hide one that stopped working."""
+
+    BLOCK = {"tool": "block_destination", "roles": {"host": "target", "address": "destination"}, "target": "wks07"}
+    ISOLATE = {"tool": "isolate_host", "roles": {"host": "target"}, "target": "wks07"}
+    ARGS = {"host": "wks07", "address": "203.0.113.66"}
+
+    def setUp(self):
+        super().setUp()
+        got = []
+        self.alert()
+        with mock.patch.object(pursuit.Pursuit, "contain", lambda eng: got.append(eng)):  # stop where it would act
+            self.watch()
+        [self.eng] = got
+        self.eng.verifier.script[:] = [Reply("APPROVE")] * 9
+
+    def refused(self, w, args, why):
+        with self.assertRaisesRegex(pursuit.Refused, why):
+            self.eng.guard(w, args)
+
+    def paused(self, w, args, why):
+        with self.assertRaisesRegex(pursuit.Pause, why):
+            self.eng.guard(w, args)
+
+    def journaled(self, n, **fields):
+        for i in range(n):
+            self.eng.j("action", **{"id": f"A{i}", "tool": "block_destination", "args": {"n": i}, "target": f"h{i}",
+                                    "state": "verified", **fields})
+
+    def test_an_action_with_nothing_against_it_passes_with_the_line_behind_each_value(self):
+        self.assertEqual(self.eng.guard(self.BLOCK, self.ARGS)["address"]["id"], "E1")
+        self.assertEqual(self.eng.guard(self.ISOLATE, {"host": "wks07"}), {})
+
+    def test_stop_and_hold(self):
+        cases.hold(self.state, "a1", "ana")
+        self.paused(self.BLOCK, self.ARGS, "is held")
+        cases.resume(self.state, "a1")
+        (self.state / "STOP").write_text("")
+        self.paused(self.BLOCK, self.ARGS, "kill switch")
+
+    def test_the_operators_files_changed(self):
+        with (self.root / "scope.toml").open("a") as f:
+            f.write("# edited\n")
+        self.paused(self.BLOCK, self.ARGS, "changed since the plan")
+
+    def test_the_temperament_no_longer_allows_it(self):
+        self.eng.c.plan["temperament"] = "low"
+        self.refused(self.BLOCK, self.ARGS, "does not allow change")
+
+    def test_argument_rules_and_scope(self):
+        self.refused(self.BLOCK, {**self.ARGS, "extra": "x"}, "unknown arguments")
+        self.paused({**self.ISOLATE, "target": "dc01"}, {"host": "dc01"}, "outside the engagement scope")
+
+    def test_caps(self):
+        self.journaled(4)
+        self.eng.guard(self.BLOCK, self.ARGS)  # four of five used
+        self.journaled(1, id="A9", target="h9", disruptive=True)
+        self.eng.c.plan["pursue"]["max_changes"] = 99
+        self.paused(self.ISOLATE, {"host": "wks07"}, "cap of 1 disrupted host")
+        self.eng.guard(self.BLOCK, self.ARGS)  # not disruptive: that cap is not its own
+        self.eng.c.plan["pursue"]["max_changes"] = 5
+        self.paused(self.BLOCK, self.ARGS, r"cap of 5 change\(s\)")
+
+    def test_an_action_that_may_have_run_uses_up_the_cap(self):
+        self.eng.c.plan["pursue"]["max_changes"] = 1
+        self.journaled(1, state="started")
+        self.eng.c.plan["pursue"]["max_changes"] = 1
+        self.paused(self.BLOCK, self.ARGS, "cap of 1 change")
+
+    def test_the_time_limit(self):
+        self.eng.c.since -= 31 * 60
+        self.paused(self.BLOCK, self.ARGS, "time limit of 30 min")
+
+    def test_the_second_key_is_asked_last_and_once(self):
+        self.refused(self.BLOCK, {**self.ARGS, "address": "198.51.100.1"}, "not a whole ip")
+        asked = len(self.eng.verifier.seen)
+        self.eng.guard(self.BLOCK, self.ARGS)
+        self.assertEqual(len(self.eng.verifier.seen), asked + 1)
+
+
 class Pauses(Base):
+    def test_nothing_is_contained_while_the_evidence_could_not_be_preserved(self):
+        real = pursuit.Registry.call
+
+        def broken(self_, name, args, visible):
+            return ("failed", "disk full", []) if name == "collect_triage" else real(self_, name, args, visible)
+        self.alert()
+        with mock.patch.object(pursuit.Registry, "call", autospec=True, side_effect=broken):
+            self.watch()
+        self.assertEqual(self.case().state, "paused")
+        self.assertIn("could not preserve evidence on wks07", self.case().paused_why)
+        self.assertEqual(self.blocked(), {"blocked": [], "isolated": []})
+
     def test_two_second_key_refusals_pause_the_case_and_nothing_runs(self):
         self.key = [Reply("Verdict: malicious"), Reply("REFUSE: 203.0.113.66 is the proxy"), Reply("I think so")]
         self.main = [tools(READ), report(), tools(FILL), tools(FILL)]
@@ -336,8 +431,8 @@ class Problems(Base):
 
     def test_config_mistakes_are_named(self):
         self.configure(pursue='order = "sideways"\nmax_changes = -1\nbogus = 1')
-        problems = "\n".join(u.config_problems(config.load(self.root)))
-        for want in ("order is one of", "max_changes must be", "unknown setting(s) ['bogus']"):
+        problems = "\n".join(config_problems(config.load(self.root)))
+        for want in ("order was removed in 0.15", "max_changes must be", "unknown setting(s) ['bogus']"):
             self.assertIn(want, problems)
 
     def test_doctor_names_a_paused_pursuit_and_a_same_model_second_key(self):

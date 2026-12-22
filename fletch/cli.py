@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 
 from . import __version__, audit, config, preflight
@@ -69,20 +70,26 @@ class Parser(argparse.ArgumentParser):
         self.exit(2, f"{self.prog}: error: {message}\n" + (f"  {hint}\n" if hint else ""))
 
 
-def _gate(*models, context_chars: int = 48_000) -> int:
+def _operator(a) -> config.Operator | None:
+    """The operator folder, or None after printing what is wrong with it."""
+    op = config.load(a.operator)
+    problems = op.problems()
+    for p in problems:
+        print(f"problem: {p}", file=sys.stderr)
+    return None if problems else op
+
+
+OPTIONAL = {"FLETCH_VERIFY": "second-opinion model", "FLETCH_REFLECT": "improver's reflector"}
+
+
+def _gate(a, *prefixes: str) -> int:
     """Check every model server the command will call before doing any work. 0 to go on, else the exit code."""
-    return preflight.require([m for m in models if m], context_chars=context_chars)
+    models = [(Model(), "model", "FLETCH")] + [(m, OPTIONAL[p], p) for p in prefixes if (m := Model.named(p))]
+    return preflight.require(models, context_chars=a.context_chars)
 
 
-def _main_model():
-    return (Model(), "model", "FLETCH")
-
-
-def _named(prefix: str, label: str):
-    if not os.environ.get(prefix + "_MODEL"):
-        return None
-    return (Model(os.environ.get(prefix + "_BASE_URL", ""), os.environ[prefix + "_MODEL"],
-                  os.environ.get(prefix + "_API_KEY", "")), label, prefix)
+def _verifier() -> Model | None:
+    return Model.named("FLETCH_VERIFY")
 
 
 def _approver(tool: Tool, args: dict) -> bool:
@@ -144,10 +151,7 @@ def cmd_tools(a) -> int:
 
 
 def cmd_run(a) -> int:
-    op = config.load(a.operator)
-    if op.problems():
-        for p in op.problems():
-            print(f"problem: {p}", file=sys.stderr)
+    if (op := _operator(a)) is None:
         return 2
     if a.temperament not in op.levels:
         print(f"no temperament '{a.temperament}'. Levels: {', '.join(op.level_names())}", file=sys.stderr)
@@ -160,7 +164,7 @@ def cmd_run(a) -> int:
     runner = Runner(model=Model(), registry=registry, skills=op.skills, quiver=quiver, core=op.core,
                     audit=audit.Audit(state / "audit.jsonl"), reason=a.reason, verifier=_verifier(),
                     context_chars=a.context_chars)  # checks what was typed (a reason, say) before the server
-    if code := _gate(_main_model(), _named("FLETCH_VERIFY", "second-opinion model"), context_chars=a.context_chars):
+    if code := _gate(a, "FLETCH_VERIFY"):
         return code
     run = runner.run(" ".join(a.task))
     path = save(run, state, op.skills)
@@ -194,27 +198,21 @@ def cmd_run(a) -> int:
 def cmd_watch(a) -> int:
     """Unattended mode: handle the inbox, then wait and do it again. The operator folder is read again every pass, so
     a rule edit applies at once; an edit with a mistake pauses the watcher with the problem, it does not stop it."""
-    import time
-
     from . import unattended as u
-    op = config.load(a.operator)
-    problems = op.problems() or u.config_problems(op)
-    if problems or not (Path(op.root) / "unattended.toml").is_file():
-        for p_ in problems or ["no unattended.toml in the operator folder: copy the example from `fletch init`"]:
-            print(f"problem: {p_}", file=sys.stderr)
+    if (op := _operator(a)) is None:
         return 2
-    if code := _gate(_main_model(), _named("FLETCH_VERIFY", "second-opinion model"), context_chars=a.context_chars):
+    u.load_config(op)  # there must be one
+    if code := _gate(a, "FLETCH_VERIFY"):
         return code
-    verifier = _verifier if os.environ.get("FLETCH_VERIFY_MODEL") else None
     print(f"watching {Path(a.state) / 'inbox'}" + ("" if a.once else f" every {a.every:g}s (Ctrl-C to stop)"),
           file=sys.stderr)
     while True:
         try:
             op = config.load(a.operator)
-            if (problems := op.problems() or u.config_problems(op)):
+            if (problems := op.problems()):
                 print("paused, the operator folder has problems: " + "; ".join(problems), file=sys.stderr)
             else:
-                out = u.watch_once(op, Path(a.state), Model, verifier, context_chars=a.context_chars,
+                out = u.watch_once(op, Path(a.state), Model, _verifier, context_chars=a.context_chars,
                                    every=0 if a.once else a.every)
                 for line in ([f"ran {n}" for n in out.ran] + [f"skipped {s}" for s in out.skipped] +
                              [f"undo {s}" for s in out.undone] + out.notes +
@@ -236,7 +234,7 @@ def cmd_queue(a) -> int:
     if a.action == "list":
         shown = [q for q in items if a.all or q.get("status") == "pending"]
         for q in shown:
-            left = (q.get("expires", 0) - u.now()) / 60
+            left = (q.get("expires", 0) - time.time()) / 60
             when = f"{left:.0f} min left" if q.get("status") == "pending" and left > 0 else q.get("status")
             print(f"{q['id']}  {q['tool']} {json.dumps(q['args'], ensure_ascii=False)}  [{when}]  alert {q.get('alert')}"
                   f" (rule {q.get('rule')}): {q.get('why_queued')}")
@@ -311,10 +309,7 @@ def cmd_case(a) -> int:
         return cases.follow(state / "audit.jsonl", a.case, wait=False)
     if a.action == "release":
         from . import pursuit
-        from . import unattended as u
-        op = config.load(a.operator)
-        cfg = u.load_config(op) if (Path(op.root) / "unattended.toml").is_file() else None
-        for line in pursuit.release(op, state, a.case, only=a.only, who=who, cfg=cfg):
+        for line in pursuit.release(config.load(a.operator), state, a.case, only=a.only, who=who):
             print(line)
         left = journal.replay(state, a.case).in_effect()
         print(f"{len(left)} change(s) still in effect" + ("" if not left else ": " + ", ".join(x.id for x in left)))
@@ -366,33 +361,19 @@ def _rehearse(a) -> int:
     if not alert.is_file():
         print(f"rehearse needs an alert JSON file: {a.case}", file=sys.stderr)
         return 2
-    op = config.load(a.operator)
-    if (problems := op.problems() or u.config_problems(op)):
-        for p_ in problems:
-            print(f"problem: {p_}", file=sys.stderr)
+    if (op := _operator(a)) is None:
         return 2
-    if code := _gate(_main_model(), _named("FLETCH_VERIFY", "second-opinion model"), context_chars=a.context_chars):
+    if code := _gate(a, "FLETCH_VERIFY"):
         return code
-    verifier = _verifier if os.environ.get("FLETCH_VERIFY_MODEL") else None
-    case, folder = u.rehearse(op, alert, Path(a.state), Model, verifier, context_chars=a.context_chars)
+    case, folder = u.rehearse(op, alert, Path(a.state), Model, _verifier, context_chars=a.context_chars)
     print(f"rehearsal in {folder}: every change and probe checked, none run", file=sys.stderr)
     cases.follow(folder / "audit.jsonl", case, wait=False)
     return _show_plan(folder, case)
 
 
-def _verifier():
-    if not os.environ.get("FLETCH_VERIFY_MODEL"):  # a second model for the independent verdict
-        return None
-    return Model(os.environ.get("FLETCH_VERIFY_BASE_URL", ""), os.environ["FLETCH_VERIFY_MODEL"],
-                 os.environ.get("FLETCH_VERIFY_API_KEY", ""))
-
-
 def cmd_bench(a) -> int:
     from . import bench
-    op = config.load(a.operator)
-    if op.problems():
-        for p in op.problems():
-            print(f"problem: {p}", file=sys.stderr)
+    if (op := _operator(a)) is None:
         return 2
     scenarios = bench.load_scenarios(op.root / "benchmarks", op.skills)
     if a.only:
@@ -401,7 +382,7 @@ def cmd_bench(a) -> int:
     if not scenarios:
         print("no scenarios (operator/benchmarks/*.toml)", file=sys.stderr)
         return 2
-    if code := _gate(_main_model(), _named("FLETCH_VERIFY", "second-opinion model"), context_chars=a.context_chars):
+    if code := _gate(a, "FLETCH_VERIFY"):
         return code
     model_name = Model().name or "(server default)"
     print(f"bench: {len(scenarios)} scenarios x {a.trials} trial(s), mode {a.mode}, model {model_name}, "
@@ -463,18 +444,11 @@ def cmd_show(a) -> int:
 
 def cmd_improve(a) -> int:
     from . import improve
-    op = config.load(a.operator)
-    if op.problems():
-        for p in op.problems():
-            print(f"problem: {p}", file=sys.stderr)
+    if (op := _operator(a)) is None:
         return 2
-    reflector = Model()
-    if os.environ.get("FLETCH_REFLECT_MODEL"):  # a stronger model to diagnose runs and write notes
-        reflector = Model(os.environ.get("FLETCH_REFLECT_BASE_URL", ""), os.environ["FLETCH_REFLECT_MODEL"],
-                          os.environ.get("FLETCH_REFLECT_API_KEY", ""))
+    reflector = Model.named("FLETCH_REFLECT") or Model()  # a stronger one to diagnose runs and write notes
     if not a.revert:
-        if code := _gate(_main_model(), _named("FLETCH_REFLECT", "improver's reflector"),
-                         context_chars=a.context_chars):
+        if code := _gate(a, "FLETCH_REFLECT"):
             return code
     imp = improve.Improver(op.root, Path(a.state), target=Model, reflector=reflector, trials=a.trials,
                            margin=a.margin, edits=a.edits, context_chars=a.context_chars, dry_run=a.dry_run,
@@ -513,7 +487,7 @@ def cmd_report(a) -> int:
         model = Model(os.environ.get("FLETCH_REPORT_BASE_URL", ""), os.environ.get("FLETCH_REPORT_MODEL", ""),
                       os.environ.get("FLETCH_REPORT_API_KEY", ""))  # empty: falls back to FLETCH_BASE_URL / _MODEL
         var = "FLETCH_REPORT" if os.environ.get("FLETCH_REPORT_MODEL") else "FLETCH"
-        if code := _gate((model, "report model", var)):
+        if code := preflight.require([(model, "report model", var)]):
             print("[or build without drafting: fletch report build CASE --no-model]", file=sys.stderr)
             return code
     md, record = report.build(a.inputs[0], op, model=model, interactive=a.interactive, state=Path(a.state))

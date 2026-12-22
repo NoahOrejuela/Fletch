@@ -4,9 +4,7 @@ version: 1.0
 description: Many files rewritten or renamed fast; ransomware that writes its own scripts with an LLM (PROMPTLOCK)
 triggers: [FileDelete, FileCreate, FileTimeChange, ".lua"]
 tools: [isolate_host]
-fallback: ir-malware-host
 attack: [T1486]
-uses: [reading-attacker-content]
 report_sections: [Summary, Evidence, Verdict, Next steps]
 ---
 If files are being encrypted now, containment outranks completeness.

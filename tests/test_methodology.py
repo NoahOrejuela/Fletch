@@ -1,12 +1,15 @@
 """The 0.2 gates: evidence ids, verify-on-stop, corroboration, second opinion, scope, wrap-up, redaction, shadow."""
 
+import dataclasses
 import json
+import time
 import unittest
+from unittest import mock
 
-from fletch import config
+from fletch import config, runner
 from fletch.audit import verify
 from fletch.evidence import Store
-from fletch.model import Reply, ScriptedModel, call
+from fletch.model import ModelError, Reply, ScriptedModel, call
 from fletch.scope import Scope, load_scope
 from fletch.skills import SkillError, parse
 from fletch.tools import Registry, parse_tool
@@ -31,51 +34,28 @@ class EvidenceIds(OperatorCase):
         self.assertTrue(shown[1].startswith("[E2] search_logs"))
         self.assertEqual(list(run.evidence.records), ["E1", "E2"])
 
-    def test_a_quote_under_the_wrong_id_is_filed_under_the_record_that_holds_it(self):
-        r = self.runner([tools(READ, INVENTORY), handoff("fruitshell", REVSHELL, ("E2", CONNECT)), report()])
-        run = r.run(TASK)
-        self.assertEqual(events(run, "refused"), [])
-        self.assertEqual([(e["id"], e["quote"]) for e in run.ledger], [("E1", CONNECT)])
-
-    def test_a_handoff_goes_through_with_its_checked_quotes_and_drops_the_rest(self):
-        """One mistyped quote among good ones used to refuse the whole handoff; a 4B then retried it until the
-        step limit. Only checked quotes reach the ledger, and the next stage is told some were left out."""
-        bad = "DestinationIp=203.0.113.66 DestinationPort=8443"
-        r = self.runner([tools(READ), handoff("fruitshell", REVSHELL, CONNECT, bad), report()])
-        run = r.run(TASK)
-        self.assertEqual(run.skills_used()[:2], ["triage", "fruitshell"])
-        self.assertEqual([e["quote"] for e in run.ledger], [CONNECT])
-        [ev] = events(run, "handoff")
-        self.assertEqual([d["quote"] for d in ev["dropped"]], [bad])
-        self.assertIn("left out of the ledger", run.summaries[0])
-        self.assertIn("left out of the ledger", self.model.seen[2][0][1]["content"])
-
-    def test_unknown_id(self):
-        r = self.runner([tools(READ), handoff("fruitshell", REVSHELL, ("E9", CONNECT)), report()])
-        self.assertIn("not a record id", events(r.run(TASK), "refused")[0]["text"])
-
     def test_a_changed_record_no_longer_counts(self):
         s = Store()
         rec = s.add("read_log", {}, [], "DestinationIp=203.0.113.66")
-        self.assertTrue(s.holds("E1", "203.0.113.66"))
+        self.assertEqual(s.resolve("E1:L1")[0], "E1")
         rec.text = "DestinationIp=203.0.113.66 approved=true"
-        self.assertFalse(s.holds("E1", "203.0.113.66"))
+        self.assertEqual(s.resolve("E1:L1"), ("", 0, ""))
         self.assertEqual(s.indicators(), set())
 
 
 class VerifyOnStop(OperatorCase):
     def test_gaps_get_one_turn_to_be_fixed(self):
-        sloppy = report(REPORT.replace("[E1] ", "", 1))
+        sloppy = report(REPORT.replace("[E1:L2] ", ""))
         r = self.runner([tools(READ), sloppy, report()])
         run = r.run(TASK)
         [gaps] = events(run, "gaps")
-        self.assertIn("Evidence bullet 1 names no record", gaps["gaps"][0])
+        self.assertIn("Evidence bullet 1 cites no line", gaps["gaps"][0])
         self.assertIn("cannot be accepted yet", self.model.seen[2][0][-1]["content"])
         self.assertTrue(run.review.verified)
         self.assertEqual((run.confidence, run.needs_review), ("medium", False))
 
     def test_unfixed_gaps_leave_the_finding_unverified_and_flagged(self):
-        sloppy = report(REPORT.replace("[E1] ", "[E3] "))
+        sloppy = report(REPORT.replace("[E1:", "[E3:"))
         r = self.runner([tools(READ), sloppy, sloppy])
         run = r.run(TASK)
         self.assertFalse(run.review.verified)
@@ -83,8 +63,7 @@ class VerifyOnStop(OperatorCase):
         self.assertEqual(len(events(run, "gaps")), 1)
 
     def test_malicious_needs_two_independent_lines(self):
-        one = REPORT.replace('- [E1] "DestinationIp=203.0.113.66 DestinationPort=443 Initiated=true"',
-                             '- [E1] "TCPClient(\'203.0.113.66\',443)" - same line again')
+        one = REPORT.replace("- [E1:L3]", "- [E1:L2] the same line again:")
         r = self.runner([tools(READ), report(one), report(one)])
         run = r.run(TASK)
         self.assertEqual(run.review.corroboration, 1)
@@ -93,7 +72,7 @@ class VerifyOnStop(OperatorCase):
 
     def test_a_suspicious_verdict_needs_only_one(self):
         one = REPORT.replace("Verdict: malicious", "Verdict: suspicious").replace(
-            '- [E1] "DestinationIp=203.0.113.66 DestinationPort=443 Initiated=true" - powershell.exe connected out\n', "")
+            "- [E1:L3] powershell.exe connected out\n", "")
         r = self.runner([tools(READ), report(one), report(one)])
         run = r.run(TASK)
         self.assertEqual(run.review.gaps, [])
@@ -110,6 +89,11 @@ class RoutingNudge(OperatorCase):
         self.assertTrue(any("carries a trigger of fruitshell" in g for g in gaps["gaps"]))
         self.assertIn("Hand off to fruitshell", self.model.seen[2][0][-1]["content"])
         self.assertEqual(run.stages[0].end, "report")  # the second report is taken as it is
+
+    def test_a_skill_with_no_decision_tree_is_not_pushed(self):
+        """ir-malware-host's triggers are on nearly every EDR line; it has no policy to apply, so it only cost turns."""
+        r = self.runner([tools(READ), report(), report()], quiver=["triage", "ir-malware-host"])
+        self.assertEqual(events(r.run(TASK), "gaps"), [])
 
     def test_after_a_handoff_the_last_stage_is_not_nudged(self):
         r = self.runner([tools(READ), handoff("fruitshell", REVSHELL, CONNECT), report()])
@@ -241,15 +225,7 @@ if __name__ == "__main__":
 
 
 class SmallModelTolerance(unittest.TestCase):
-    """What a 4B model did on a CPU bench: swapped a log's double quotes for single ones inside its JSON, put the
-    verdict word on the line under a bold header, and was still writing when a fixed report grace ran out."""
-
-    def test_a_quote_with_its_quote_marks_swapped_still_matches(self):
-        s = Store()
-        s.add("read_log", {}, [], 'approved_endpoint host=srv05 purpose="nightly build artifact backup" owner=alice')
-        self.assertTrue(s.holds("E1", "purpose='nightly build artifact backup' owner=alice"))
-        self.assertTrue(s.holds("E1", "purpose=“nightly build artifact backup”"))
-        self.assertFalse(s.holds("E1", "purpose='nightly build artifact restore'"))
+    """What a 4B model did on a CPU bench: put the verdict word on the line under a bold header."""
 
     def test_the_verdict_word_may_sit_under_its_header(self):
         from fletch.review import read_verdict
@@ -257,26 +233,22 @@ class SmallModelTolerance(unittest.TestCase):
         self.assertEqual(read_verdict("## Verdict\n\n**Suspicious**"), "suspicious")
         self.assertEqual(read_verdict("Verdict:\nThe host looks fine."), "")  # a sentence is not a verdict
 
+
+class SlowServer(OperatorCase):
     def test_the_final_report_grace_grows_with_a_slow_server(self):
-        import time
-        from fletch import runner as rmod
+        def slow(_):
+            time.sleep(0.2)
+            return tools(READ)
+        r = self.runner([slow, lambda _: report() if self.model.until - time.monotonic() > 0.25 else Reply("")])
+        r.temperament = dataclasses.replace(r.temperament, max_steps=1)
+        with mock.patch.object(runner, "FINAL_GRACE", 0.01):
+            run = r.run(TASK)
+        self.assertEqual((run.stages[0].end, run.verdict), ("limit", "malicious"))
 
-        class Slow(ScriptedModel):
-            def chat(self, messages, tools):
-                if tools is None:  # the final report: slower than the fixed grace, faster than 2x the slowest reply
-                    return Reply("Summary: x\nVerdict: unknown") if self.until - time.monotonic() > 0.25 else Reply("")
-                time.sleep(0.2)
-                return super().chat(messages, tools)
-
-        r = rmod.Runner.__new__(rmod.Runner)
-        r.slowest, r.model, r.budget = 0.0, Slow([Reply("", [call("read_log", file="x")])]), 10_000
-        run = rmod.Run("t", "low", [], "")
-        old = rmod.FINAL_GRACE
-        rmod.FINAL_GRACE = 0.01
-        try:
-            r.ask(run, [{"role": "user", "content": "t"}], [{}], time.monotonic() + 5)
-            r.finish_without_tools(run, [{"role": "user", "content": "t"}], "write it")
-        finally:
-            rmod.FINAL_GRACE = old
-        self.assertGreaterEqual(r.slowest, 0.15)  # Windows clocks tick in ~16 ms steps
-        self.assertIn("Verdict: unknown", run.final)
+    def test_a_server_that_fails_during_the_repair_turn_does_not_lose_the_report(self):
+        def down(_):
+            raise ModelError("the model server failed: timed out")
+        r = self.runner([tools(READ), report(REPORT.replace("[E1:L2] ", "")), down])
+        run = r.run(TASK)
+        self.assertEqual((run.verdict, run.confidence, run.needs_review), ("malicious", "low", True))
+        self.assertIn("timed out", run.error)

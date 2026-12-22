@@ -98,7 +98,7 @@ class Autonomy(Unattended):
         self.scripts = [[tools(READ), tools(BLOCK), report()]]
         self.alert()
         self.watch()
-        with mock.patch.object(u, "now", return_value=time.time() + 7200):
+        with mock.patch("time.time", return_value=time.time() + 7200):
             self.watch()
         rows = [r for r in self.audit_kinds() if r["kind"] == "tool" and r.get("status") == "ok"
                 and r["tool"] in ("block_destination", "unblock_destination")]
@@ -185,7 +185,7 @@ class Expiry(Unattended):
         self.alert()
         self.watch()
         self.assertEqual(self.watch().undone, [])  # not yet
-        with mock.patch.object(u, "now", return_value=time.time() + 3 * 3600):
+        with mock.patch("time.time", return_value=time.time() + 3 * 3600):
             out = self.watch()
         self.assertEqual(out.undone, ["unblock_destination (expiring block_destination): ok"])
         undo = [r for r in self.audit_kinds() if r["kind"] == "tool" and r["tool"] == "unblock_destination"]
@@ -208,7 +208,7 @@ class Expiry(Unattended):
         st = u.State(self.state)
         self.assertFalse(st.lock.path.exists())  # released on the way out
         self.assertEqual(len(st.ledger()["undo"]), 1)  # saved when the block ran, before the kill
-        with mock.patch.object(u, "now", return_value=time.time() + 3 * 3600):
+        with mock.patch("time.time", return_value=time.time() + 3 * 3600):
             out = self.watch()
         self.assertTrue(out.undone[0].endswith(": ok"))
         self.assertEqual(out.ran, ["a1.json"])  # the interrupted alert came back once
@@ -225,7 +225,7 @@ class Expiry(Unattended):
         self.alert()
         self.watch()
         later = time.time() + 3 * 3600
-        with mock.patch.object(u, "now", return_value=later):
+        with mock.patch("time.time", return_value=later):
             out = self.watch()
         self.assertIn("FAILED: firewall said no", out.undone[0])
         [item] = u.State(self.state).ledger()["undo"]
@@ -386,7 +386,7 @@ class Queue(Unattended):
         self.assertEqual(u.queue_list(self.state)[0]["status"], "refused")
         self.state = self.tmp / "state2"
         qid = self.queued()
-        with mock.patch.object(u, "now", return_value=time.time() + 2 * 3600):
+        with mock.patch("time.time", return_value=time.time() + 2 * 3600):
             u.queue_decide(self.op(), self.state, qid, True)
         self.assertEqual(u.queue_list(self.state)[0]["status"], "expired")
 
@@ -413,7 +413,7 @@ class KillSwitch(Unattended):
         self.watch()
         u.State(self.state).stop.touch()
         self.alert("a2", proc="other")
-        with mock.patch.object(u, "now", return_value=time.time() + 3 * 3600):
+        with mock.patch("time.time", return_value=time.time() + 3 * 3600):
             out = self.watch()
         self.assertEqual((out.ran, out.undone, out.waiting), ([], [], ["a2.json"]))
         self.assertTrue(u.heartbeat(self.state)["stopped"])
@@ -450,7 +450,7 @@ result = { type = "string" }
         self.watch(every=30)
         beat = u.heartbeat(self.state)
         self.assertEqual(beat["every"], 30)
-        with mock.patch.object(u, "now", return_value=time.time() + 3600):
+        with mock.patch("time.time", return_value=time.time() + 3600):
             checks = doctor._unattended_checks(self.root, self.state)
         self.assertTrue(any(c.level == "warn" and "last pass 60 min ago" in c.what for c in checks))
 

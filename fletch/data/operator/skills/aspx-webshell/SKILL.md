@@ -4,9 +4,7 @@ version: 1.0
 description: New .aspx/.ashx or web.config files under a web root, or requests that run commands through one
 triggers: [".aspx", ".ashx", "web.config"]
 tools: [block_destination]
-fallback: ir-malware-host
 attack: [T1505.003]
-uses: [reading-attacker-content]
 report_sections: [Summary, Evidence, Verdict, Next steps]
 ---
 Q1  Were new .aspx, .ashx or web.config files created or uploaded outside a deployment?   source: file events, web logs

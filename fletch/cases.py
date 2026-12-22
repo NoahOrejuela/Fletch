@@ -15,13 +15,15 @@ one announced and waiting out its notice. `fletch case resume ID` lifts it. stat
 from __future__ import annotations
 
 import contextlib
-import datetime
 import json
 import os
 import re
 import sys
 import time
 from pathlib import Path
+
+from .audit import verify
+from .state import iso, write_json
 
 CASE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 ARGS_CHARS = 140
@@ -44,25 +46,19 @@ def check_id(case: str) -> str:
     return case
 
 
-def _write(path: Path, data: dict) -> None:
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
-    os.replace(tmp, path)
-
-
 def start(state: Path, case: str, **fields) -> dict:
     """Open (or reopen, after a crash) a case's record."""
     path = case_dir(state) / f"{check_id(case)}.json"
-    rec = read(state, case) or {"id": case, "opened": _iso(time.time())}
+    rec = read(state, case) or {"id": case, "opened": iso(time.time())}
     rec.update(fields, status="running", runs=rec.get("runs", 0) + 1)
-    _write(path, rec)
+    write_json(path, rec)
     return rec
 
 
 def finish(state: Path, case: str, **fields) -> None:
     rec = read(state, case) or {"id": case}
-    rec.update(fields, closed=_iso(time.time()))
-    _write(case_dir(state) / f"{check_id(case)}.json", rec)
+    rec.update(fields, closed=iso(time.time()))
+    write_json(case_dir(state) / f"{check_id(case)}.json", rec)
 
 
 def read(state: Path, case: str) -> dict | None:
@@ -97,7 +93,7 @@ def hold(state: Path, case: str, who: str = "") -> None:
     if read(state, case) is None:
         raise CaseError(f"no case '{case}' (see `fletch case list`)")
     _hold_path(state, case).write_text(f"{who or os.environ.get('USER') or os.environ.get('USERNAME') or 'operator'} "
-                                       f"{_iso(time.time())}\n", encoding="utf-8")
+                                       f"{iso(time.time())}\n", encoding="utf-8")
 
 
 def resume(state: Path, case: str) -> bool:
@@ -109,10 +105,6 @@ def resume(state: Path, case: str) -> bool:
 
 
 # ---- narration ------------------------------------------------------------------------------------------------------
-
-def _iso(t: float) -> str:
-    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(timespec="seconds")
-
 
 def _args(args) -> str:
     if not isinstance(args, dict) or not args:
@@ -228,7 +220,7 @@ def _pursuit(k: str, e: dict) -> tuple[str, str] | None:
     if k == "pursue_verify":
         if e.get("tool") == "recheck":
             return "VERIFY", f"recheck {int(e.get('recheck', 0)) + 1}: every change still in effect, no new activity"
-        return "VERIFY", (f"{e.get('tool')} {_args(e.get('args'))} · " + ("in effect" if e.get("ok") else "NOT in effect")
+        return "VERIFY", (f"{e.get('tool')} {_args(e.get('args'))} · " + {True: "in effect", None: "could not be checked"}.get(e.get("ok"), "NOT in effect")
                           + (" · after a stop" if e.get("recovered") else ""))
     if k == "pursue_paused":
         return "PAUSED", f"{_one_line(e.get('why'), 200)} · fletch case resume {case} | fletch case release {case}"
@@ -237,7 +229,8 @@ def _pursuit(k: str, e: dict) -> tuple[str, str] | None:
             return "REHEARSED", f"{e.get('actions')} action(s) would run on {', '.join(e.get('targets') or [])}"
         if e.get("queued"):
             return "QUEUED", f"{e.get('actions')} action(s) waiting for a person · fletch queue list"
-        return "CONTAINED", (f"{e.get('actions')} action(s) on {', '.join(e.get('targets') or [])}, each verified · "
+        left = f" · NOT done: {', '.join(e['not_done'])}" if e.get("not_done") else ""
+        return "CONTAINED", (f"{e.get('actions')} action(s) on {', '.join(e.get('targets') or [])}, each verified{left} · "
                              f"containment is not removal · fletch case release {case} when it is clean")
     if k == "pursue_undo":
         return "RELEASE", f"{e.get('tool')} {_args(e.get('args'))} (undoing {e.get('after')}) · " + \
@@ -247,7 +240,7 @@ def _pursuit(k: str, e: dict) -> tuple[str, str] | None:
     if k == "pursue_returned":
         return "RETURNED", "; ".join(e.get("problems") or [])[:220] + " · paused"
     if k == "pursue_reminder":
-        return "REMIND", (f"still contained after {e.get('hours'):g} h, {e.get('actions')} change(s) in effect · "
+        return "REMIND", (f"still {e.get('state') or 'contained'} after {e.get('hours'):g} h, {e.get('actions')} change(s) in effect · "
                           f"fletch case release {case}")
     if k == "pursue_resumed":
         return "RESUME", f"pursuit resumed by {e.get('by')}"
@@ -289,7 +282,6 @@ def follow(audit: Path, case: str = "", *, out=None, wait: bool = True, poll: fl
     stop_when_done is False). Without: every case. The chain is checked first, so a reader knows the record it is
     following has not been edited."""
     out = out or sys.stdout
-    from .audit import verify
     if Path(audit).exists():
         ok, msg = verify(audit)
         if not ok:

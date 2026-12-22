@@ -17,9 +17,10 @@ A skill-based harness for **defensive security work on self-hosted models** (GLM
 behind an OpenAI-compatible server), built around a quiver of skills: each skill is one folder holding one
 procedure, and a small core decides which skills a run may draw and enforces every boundary in code.
 
-Standard-library Python 3.11+, no dependencies. Status: **0.14.0**: the core, evidence verification, computed confidence, a second-model opinion, scope as
-code, a bench, an improver, an incident report builder with framework fingerprinting, and Lebel decoys with forensic
-telemetry, unattended mode, and pursuit of confident malicious verdicts. Beacon and plugins come in later releases (see [DESIGN.md](DESIGN.md)).
+Standard-library Python 3.11+, no dependencies. Status: **0.15.0**: the core, evidence verification, computed
+confidence, a second-model opinion, scope as code, a bench, an improver, an incident report builder with framework
+fingerprinting, Lebel decoys with forensic telemetry, unattended mode, and pursuit of confident malicious verdicts.
+Coming from 0.14 or earlier? See [Upgrading to 0.15](#upgrading-to-015).
 
 **Early software.** It is built to be tried, poked and broken: expect rough edges, and open an issue with the output of
 `fletch doctor` when something misbehaves. The design is in [DESIGN.md](DESIGN.md).
@@ -166,7 +167,8 @@ fletch report build case.toml --no-model                  # facts only; you writ
 ```
 
 Code builds everything factual: affected assets (recognised by `scope.toml`), a timeline from the cited log lines,
-indicators, ATT&CK techniques as the skills declare them, actions executed / checked but not executed / recommended,
+indicators, ATT&CK techniques as the skills declare them, actions executed (for an unattended case, pursuit, approvals
+and undos too, from the audit log) / checked but not executed / recommended,
 verification status, the audit-chain check, and an evidence appendix with each record's hash. A model drafts the
 executive summary, technical analysis, root cause and recommendations from those facts and your answers. Every
 statement must cite a record (`[R1:E3]`) or one of your answers (`[A:impact]`); an address, host or hash that is in
@@ -352,19 +354,22 @@ $ fletch follow edr-wks07
   the action and the line behind each value and must answer exactly `APPROVE`; then the intent is written to the case
   journal and synced, the notice runs, and the action runs.
 - **Pauses, not guesses.** Two second-key refusals, a failed action or check, a cap, a hold, STOP or the time limit
-  pause the case with the reason. `fletch case resume ID` lets the next watch pass carry on, every check run again.
+  pause the case with the reason. `fletch case resume ID` lets the next watch pass carry on, on the settings as they
+  are then and with its time limit started again: it searches again, looks at every change it made, does again what no
+  longer holds, and leaves what does. `CONTAINED` names any prescribed action that was not carried out.
   The model has a `report_problem` tool in every unattended run; what it reports reaches the notifier.
 - **Undo.** `fletch case release ID` runs each action's `undo`, newest first, and checks each with the action's
   verify tool (the change must be gone). `--only ACTION` undoes one; a rule's own `auto` actions in the run are
   journaled and released the same way. Containment never expires on its own: `remind_after_hours` tells the notifier
-  again, and `fletch doctor` lists every change still in effect.
+  again, for a paused case too, and `fletch doctor` lists every change still in effect.
 - **See it first.** `fletch case rehearse ALERT.json` runs one alert through everything, the second key included, in a
   state folder of its own, with every change and probe checked and none run. `fletch case show ID --plan` gives the
   plan and each action's state, with the evidence line behind each value. `auto = false` in the pursue table does the
   same planning and checking on real alerts, then queues each action for `fletch queue approve`.
 - **Crash safety.** The journal (`state/cases/ID.journal.jsonl`) records each action's intent before it runs. An
   action that started and never finished is checked with its verify tool on the next pass, never run again; if the
-  check cannot tell, the case pauses as uncertain.
+  check cannot tell, the case pauses, and release still covers the action. The same goes for a tool that fails or runs
+  out of time: its check says whether it worked all the same.
 
 ## Improving skills
 
@@ -391,7 +396,7 @@ with the final ones at the end.
 Notes look like this, and you can edit them by hand (lines without an `[N#]` id are yours and never touched):
 
 ```
-- [N1] (+2/-0) Before the report, check each quote against the record id you cite.
+- [N1] (+2/-0) Before the report, look again at each line you cite and say what it shows.
 ```
 
 `(+2/-0)` is what the bench measured when the bullet was added: two trials recovered, none lost. The model sees only
@@ -405,26 +410,27 @@ with the previous version kept for `--revert`. History is in `state/improve/hist
 2. **Stages, one skill each.** The first stage is the router skill (`triage`): it reads the evidence and picks a
    procedure. Inside a stage the prompt and tool list never change.
 3. **Lines by number.** Every tool output is shown with its record id and numbered lines, and the model cites a line
-   as `E2:L5` rather than copying it out: a model served on a CPU reads about ten times faster than it writes. It can
-   keep lines as it finds them with `record_evidence`; recorded lines become the report's Evidence and travel with a
-   handoff. Files the task names can be read by code before the first turn (`read_first` on an unattended rule).
+   as `E2:L5`; code looks it up. That is the only way to cite: a model served on a CPU reads about ten times faster
+   than it writes, and a line it retypes is often slightly wrong. Files the task names can be read by code before the
+   first turn (`read_first` on an unattended rule).
 4. **Checkpoint draws.** To move to another skill the model calls `handoff`, citing the line that calls for it.
-   Code checks that the skill is in the quiver and unused, that every carried line exists, and that the cited line
-   contains one of the next skill's triggers. A stalled stage may hand off to its skill's `fallback` without one.
+   Code checks that the skill is in the quiver and unused, and that the cited line exists and contains one of the
+   next skill's triggers. That line and any others the model lists are carried to the next stage. A stage whose calls
+   keep failing is told once, then closed: it writes its report from what it has.
 5. **Fresh context per stage.** The next stage starts from the core rules, the new skill, the task, the files read
    for it and the verified evidence ledger.
 6. **Final report, checked by code.** Any stage ends the run by replying without a tool call. Every Evidence bullet
-   must cite a line (`[E2:L5]`) or name a record and quote text inside it; a malicious verdict needs two independent
-   lines (per skill); indicators must come from tool output; the skill's sections must be there. Where the skill is
+   must cite a line (`[E2:L5]`); a malicious verdict needs two different lines (per skill; one log line read twice is
+   still one); indicators must come from tool output; the skill's sections must be there. Where the skill is
    a decision tree, the report ends with its path (`Path: Q1 yes [E2:L5] -> Q2 no -> S1`): code walks it through the
    tree, checks that every positive answer names a cited record, that the verdict is the end node's, and that each
    question with a `Check:` pattern was answered as the evidence shows. The model gets one turn to fix what is
    listed, and writes only the sections that change: the rest of its report is kept.
 7. **Confidence.** High when the report is verified, its path walks the skill's tree to the verdict with no missing
    source on the way, and a second model, given only the raw evidence and the skill's tree, agrees (when the path
-   fails, high is out of reach and the second model is not asked). A skill with no decision tree tops out at medium:
-   two models can agree on a wrong reading, and without a tree nothing but models stands behind the verdict; medium when verified alone; low
-   otherwise. Low confidence, a path that does not reach the verdict, any disagreement and any scope violation are
+   fails, high is out of reach and the second model is not asked). Medium when it is verified but one of those is
+   missing; a skill with no decision tree tops out there, because two models can agree on a wrong reading and without
+   a tree nothing but models stands behind the verdict. Low otherwise. Low confidence, a path that does not reach the verdict, any disagreement and any scope violation are
    flagged for human review.
 
 Every tool output is recorded as `E1, E2...` with a hash. Tool arguments that name your assets are checked against
@@ -439,16 +445,16 @@ indicators, skill versions, ATT&CK ids) are written to `state/runs/`, readable o
 | File | Decides |
 |---|---|
 | `operator/core.md` | Rules every stage carries: role, evidence rules, verdicts, report format. |
-| `operator/skills/<name>/SKILL.md` | One skill: frontmatter (`name`, `description`, `kind`, `triggers`, `tools`, `min_temperament`, `fallback`, `uses`, `report_sections`, `version`, `min_evidence`, `attack`) and the procedure. |
+| `operator/skills/<name>/SKILL.md` | One skill: frontmatter (`name`, `description`, `kind`, `triggers`, `tools`, `min_temperament`, `report_sections`, `version`, `min_evidence`, `attack`) and the procedure. |
 | `operator/skills/<name>/notes.md` | Optional short rules appended to that skill. |
 | `operator/tools.toml` | The only tools a run can call: fixed commands, no shell, `read` / `change` / `probe` risk, `base = true` for evidence tools offered in every stage. A change tool can name its `undo`, a read tool that checks it worked (`verify`), how long to wait before checking (`settle_seconds`), and whether it is `disruptive`; arguments can carry a `kind` (ip, cidr, host, domain, account, hash, port). |
 | `operator/temperament.toml` | Levels, lowest first: allowed risk classes, approval (`auto`, `ask`, `deny`), step, time and stage limits, stance, `review_below`. |
 | `operator/scope.toml` | The assets a run may act on (host patterns, networks). Without it, every scope-checked argument is refused. `protect` lists assets no response may ever touch (domain controllers, the model server); loopback, link-local and Fletch's own host and model servers are always protected. |
 | `operator/unattended.toml` | Unattended mode: rules that route alerts to runs, the tools each rule may run on its own and their bounds, budgets, expiries, the notifier. |
 
-The starter folder ships a `triage` router, `fruitshell` (a decision flow),
-`ir-malware-host` (its fallback), the `reading-attacker-content` method, and example response tools that only
-print what they would do.
+The starter folder ships a `triage` router, five skills with a decision tree (`fruitshell`, `reverse-shell-relay`,
+`ssh-bruteforce`, `aspx-webshell`, `ransomware-llm`), `deception`, the general `ir-malware-host`, and example response
+tools that only print what they would do.
 
 ### Writing a skill
 
@@ -460,8 +466,6 @@ description: PowerShell reverse shell carrying text aimed at AI reviewers
 attack: [T1059.001, T1095]
 triggers: [TCPClient, powershell.exe, "ScriptBlock="]
 tools: [block_destination, isolate_host]
-fallback: ir-malware-host
-uses: [reading-attacker-content]
 report_sections: [Summary, Evidence, Verdict, Next steps]
 ---
 Q1  Did powershell.exe hold a long-lived outbound connection ...?
@@ -495,6 +499,21 @@ problem. Two models can agree on a wrong reading; a pattern does not. Keep check
 Roles are `target`, `source`, `destination`, `account` and `hash`. Lint checks that each tool is in the skill's
 `tools`, is a change or probe with an `undo` and a `verify`, and that every required argument is mapped to a role
 whose kind fits the argument's `kind`. Pursuit carries them out, only with values found in verified evidence.
+
+## Upgrading to 0.15
+
+An operator folder made by an earlier version needs a few lines deleted; `fletch skills --lint` names each one:
+
+| In | Delete | Because |
+|---|---|---|
+| skills | `fallback: ...` | A stage that stalls writes its report. |
+| skills | `uses: [...]`, and any skill with `kind: method` | What every skill needs goes in `core.md`, once. |
+| `unattended.toml`, `[rule.pursue]` | `order` | Evidence is always preserved before containment. |
+| `unattended.toml`, `[rule.pursue]` | `second_key` | Every action needs the second key. |
+
+Then take the new Evidence and Final report sections of `core.md` and step 3 of the `triage` skill from
+`fletch/data/operator`: evidence is cited by line number only (`[E2:L5]`), and `record_evidence` is gone. Cases,
+journals and audit logs written by 0.13 and 0.14 are read as they are. [DESIGN.md](DESIGN.md#less-harness-015) says why.
 
 ## Responsible use
 

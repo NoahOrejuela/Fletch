@@ -1,5 +1,4 @@
-"""Less writing for the model, more checking by code: numbered lines cited by reference, evidence recorded as it is
-found, repairs that rewrite only what failed, files read before the first turn, questions checked against the
+"""Less writing for the model, more checking by code: numbered lines cited by reference, repairs that rewrite only what failed, files read before the first turn, questions checked against the
 evidence, a second opinion judged by the same tree, and case history."""
 
 import json
@@ -8,10 +7,11 @@ from unittest import mock
 
 from fletch import cases, config
 from fletch import unattended as u
+from fletch.rules import config_problems
 from fletch.evidence import Store, numbered
 from fletch.model import Reply, ScriptedModel, call
-from fletch.review import merge_report, review, with_found
-from fletch.skills import checks
+from fletch.review import merge_report, review
+from fletch.tree import parse
 
 from helpers import OperatorCase, report, tools
 
@@ -19,6 +19,10 @@ READ = call("read_log", file="wks07_revshell.log")
 INV = call("search_logs", 1, pattern="wks07", file="inventory.log")
 TASK = "A PowerShell script ran on wks07. Telemetry in wks07_revshell.log, inventory in inventory.log."
 LEAN = """Summary: powershell.exe on wks07 held a reverse shell to 203.0.113.66.
+Evidence:
+- [E1:L2] a raw TCP shell
+- [E1:L3] powershell.exe connected out
+- [E2:L1] only 10.0.9.5 is approved
 Path: Q1 yes [E1:L3] -> Q2 no [E2:L1] -> M1
 Verdict: malicious
 Next steps:
@@ -37,29 +41,10 @@ class Lines(unittest.TestCase):
         self.assertEqual(s.resolve("[E1:L2]"), ("E1", 2, "two x=1"))
         self.assertEqual(s.resolve("e1 l2"), ("E1", 2, "two x=1"))
         self.assertEqual(s.resolve("E1:L9"), ("", 0, ""))
-        self.assertTrue(s.holds("E1", "L2: two x=1"))  # a number copied along with the line still matches
+        self.assertEqual(s.resolve("[E1] L2"), ("E1", 2, "two x=1"))
 
 
-class Recorded(OperatorCase):
-    def test_recorded_lines_become_the_evidence_and_cross_a_handoff(self):
-        r = self.runner([
-            tools(READ),
-            tools(call("record_evidence", 0, refs=["E1:L2", "E1:L3"], why="raw TCP shell out of powershell")),
-            handoff_ref("fruitshell", "E1:L2"),
-            tools(INV),
-            tools(call("record_evidence", 0, refs=["E2:L1"], why="only 10.0.9.5 is approved")),
-            report(LEAN),
-        ])
-        run = r.run(TASK)
-        self.assertEqual(run.skills_used(), ["triage", "fruitshell"])
-        self.assertEqual([(e["id"], e["line"]) for e in run.ledger], [("E1", 2), ("E1", 3)])
-        self.assertIn("[E1:L3]", self.model.seen[3][0][1]["content"])  # the ledger the next stage starts from
-        self.assertIn("Evidence:\n- [E1:L2]", run.final)
-        self.assertEqual(run.review.gaps, [])
-        self.assertTrue(run.review.walk.ok, run.review.walk.problems)
-        self.assertEqual(run.review.corroboration, 3)
-        self.assertIn("L3: 2026-11-28T15:20:12Z wks07 Sysmon EventID=3", self.model.seen[1][0][-1]["content"])
-
+class Handoffs(OperatorCase):
     def test_handoff_evidence_by_number_is_carried_and_shown_cut(self):
         r = self.runner([tools(READ), tools(call("handoff", 0, summary="to fruitshell", next_skill="fruitshell",
                                                  cite="E1:L2", evidence=["E1:L2", "E1:L3"])), tools(INV),
@@ -71,19 +56,12 @@ class Recorded(OperatorCase):
         self.assertIn(" ...", user)  # long lines are shown cut: the number carries them
         self.assertNotIn("$s.Write", user)
 
-    def test_a_reference_to_no_line_is_refused_with_how_to_fix_it(self):
-        r = self.runner([tools(READ), tools(call("record_evidence", 0, refs=["E1:L99", "E7:L1"], why="x")),
-                         report(LEAN)])
-        r.run(TASK)
-        told = self.model.seen[2][0][-1]["content"]
-        self.assertIn("not lines of any output: E1:L99, E7:L1", told)
-
     def test_a_handoff_cite_by_number_must_carry_the_next_skills_trigger(self):
         r = self.runner([tools(READ), handoff_ref("fruitshell", "E1:L99"), handoff_ref("fruitshell", "E1:L4"),
                          report(LEAN)])
         run = r.run(TASK)
         refusals = [e["text"] for s in run.stages for e in s.events if e["kind"] == "refused"]
-        self.assertIn("E1:L99 is not a line", refusals[0])
+        self.assertIn("'E1:L99' is not a line of any output", refusals[0])
         self.assertEqual(run.refused_handoffs, 2)  # L4 is the proxy note: no fruitshell trigger in it
 
 
@@ -91,7 +69,6 @@ class Repairs(OperatorCase):
     def test_a_repair_that_sends_only_the_path_keeps_the_rest_of_the_report(self):
         broken = LEAN.replace("Path: Q1 yes [E1:L3] -> Q2 no [E2:L1] -> M1", "Path: Q1 yes [E1:L3] -> M1")
         r = self.runner([tools(READ), handoff_ref("fruitshell", "E1:L2"), tools(INV),
-                         tools(call("record_evidence", 0, refs=["E1:L2", "E1:L3", "E2:L1"], why="shell, no approval")),
                          report(broken), Reply("Fixed:\nPath: Q1 yes [E1:L3] -> Q2 no [E2:L1] -> M1")])
         run = r.run(TASK)
         self.assertTrue(run.review.walk.ok, run.review.walk.problems)
@@ -106,8 +83,6 @@ class Repairs(OperatorCase):
         self.assertEqual(merge_report("Summary: a\nVerdict: benign", "plain text", names), "plain text")
         merged = merge_report("Summary: a\nVerdict: benign", "Path: Q1 no -> B1", names)
         self.assertEqual(merged, "Summary: a\nVerdict: benign\nPath: Q1 no -> B1")
-        self.assertEqual(with_found("Summary: a\nEvidence:\n- [E1:L2] cited", [{"id": "E1", "line": 2, "quote": "q"}],
-                                    names), "Summary: a\nEvidence:\n- [E1:L2] cited")
 
 
 class Checks(OperatorCase):
@@ -140,16 +115,16 @@ Next steps:
         self.assertTrue(any("at Q1 the answer is no, but E1:L3 shows it" in p for p in rev.walk.problems))
 
     def test_check_lines_are_linted(self):
-        self.assertEqual(checks("Q1  a?\n    yes -> M1    no -> B1\n    Check: (unclosed\n")[1][0][:30],
+        self.assertEqual(parse("Q1  a?\n    yes -> M1    no -> B1\n    Check: (unclosed\n").problems[0][:30],
                          "Q1 Check is not a valid patter")
-        self.assertIn("belongs under a question", checks("M1  bad\n    Check: x\n")[1][0])
+        self.assertIn("belongs under a question", parse("M1  bad\n    Check: x\n").problems[0])
         op = config.load(self.root)
-        self.assertEqual(set(checks(op.skills["fruitshell"].body)[0]), {"Q1", "Q3"})
+        self.assertEqual({n.name for n in op.skills["fruitshell"].tree.nodes.values() if n.check}, {"Q1", "Q3"})
 
     def test_the_second_opinion_judges_by_the_same_tree(self):
         verifier = ScriptedModel([Reply("Verdict: malicious")])
         r = self.runner([tools(READ), handoff_ref("fruitshell", "E1:L2"), tools(INV),
-                         tools(call("record_evidence", 0, refs=["E1:L2", "E1:L3", "E2:L1"], why="x")), report(LEAN)],
+                         report(LEAN)],
                         verifier=verifier)
         run = r.run(TASK)
         system = verifier.seen[0][0][0]["content"]
@@ -182,7 +157,7 @@ read_first = { tool = "read_log", arg = "file" }
                                                        "logs": "wks07_revshell.log"}))
         m = ScriptedModel([tools(call("case_history", 0, value="203.0.113.66")), report(LEAN.replace("E2:L1", "E2:L5"))])
         op = config.load(self.root)
-        self.assertEqual(u.config_problems(op), [])
+        self.assertEqual(config_problems(op), [])
         u.watch_once(op, self.state, lambda: m)
         first = m.seen[0][0][1]["content"]
         self.assertIn("Already read for you", first)
@@ -195,7 +170,7 @@ read_first = { tool = "read_log", arg = "file" }
     def test_a_bad_read_first_is_named(self):
         (self.root / "unattended.toml").write_text((self.root / "unattended.toml").read_text().replace(
             'read_first = { tool = "read_log", arg = "file" }', 'read_first = { tool = "block_destination", arg = "host" }'))
-        self.assertTrue(any("read_first is" in p for p in u.config_problems(config.load(self.root))))
+        self.assertTrue(any("read_first is" in p for p in config_problems(config.load(self.root))))
 
 
 if __name__ == "__main__":
