@@ -339,11 +339,7 @@ def _pursuits(op: Operator, st: State, cfg: Config, led: dict, out: Pass, make_m
                     Pursuit(op, st, cfg, rule, c.id, None, None).pause(
                         f"rule '{c.plan.get('rule')}' or its pursue table is gone")
                     continue
-                verifier = make_verifier() if make_verifier else None
-                eng = Pursuit(op, st, cfg, rule, c.id, make_model(), verifier)
-                if verifier is None:
-                    eng.pause("no second-key model is set (FLETCH_VERIFY_MODEL)")
-                    continue
+                eng = Pursuit(op, st, cfg, rule, c.id, make_model(), make_verifier() if make_verifier else None)
                 lock = Lock(cases.case_dir(st.root) / f"{c.id}.lock")
                 if lock.acquire(wait=5):
                     with lock:
@@ -354,7 +350,11 @@ def _pursuits(op: Operator, st: State, cfg: Config, led: dict, out: Pass, make_m
                     eng.recheck()
                 eng.remind()
         except Exception as exc:  # noqa: BLE001 - one case must not stop the watcher
-            st.log("problem", case=c.id, text=f"pursuit pass: {type(exc).__name__}: {exc}"[:300], by="code")
+            why = f"pursuit error: {type(exc).__name__}: {exc}"[:300]
+            st.log("problem", case=c.id, text=why, by="code")
+            if c.state == "pursuing":  # for a person, not to fail again on every pass
+                with contextlib.suppress(Exception):
+                    Pursuit(op, st, cfg, rule, c.id, None, None).pause(why)
 
 
 def rehearse(op: Operator, alert_file: Path, state: Path, make_model: Callable, make_verifier: Callable | None, *,

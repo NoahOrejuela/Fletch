@@ -93,6 +93,13 @@ class Model:
         self.extra_body = extra_body if extra_body is not None else json.loads(env("FLETCH_EXTRA_BODY", "{}"))
         self.until: float | None = None  # monotonic deadline set by the runner
 
+    @classmethod
+    def named(cls, prefix: str) -> "Model | None":
+        """The model set by PREFIX_MODEL (with PREFIX_BASE_URL and PREFIX_API_KEY, else the main server's), or None."""
+        env = os.environ.get
+        return cls(env(prefix + "_BASE_URL", ""), env(prefix + "_MODEL", ""), env(prefix + "_API_KEY", "")) \
+            if env(prefix + "_MODEL") else None
+
     def chat(self, messages: list[dict], tools: list[dict] | None) -> Reply:
         body = {"model": self.name, "messages": messages, "max_tokens": self.max_tokens,
                 "temperature": self.temperature, **self.extra_body}

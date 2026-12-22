@@ -144,6 +144,9 @@ def replay(state: Path, case: str) -> Case:
         elif ev == "resumed":
             c.state, c.paused_why, c.refusals = "pursuing", "", 0
             c.phases_done, c.since = set(), 0  # looked at afresh, with its time again, whatever happened meanwhile
+            c.plan = {**c.plan, "fingerprint": ""}  # and on the settings as they are when it carries on (replanned)
+        elif ev == "replanned":
+            c.plan = {**c.plan, "fingerprint": e.get("fingerprint", ""), "pursue": e.get("pursue", {})}
         elif ev == "contained":
             c.state, c.contained_at, c.rechecks = "contained", e.get("ts", 0), 0
         elif ev == "recheck":

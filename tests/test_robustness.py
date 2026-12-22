@@ -147,6 +147,48 @@ class Resume(Base):
             self.assertEqual(self.blocked(), {"blocked": [["out", "wks07", "203.0.113.66"]], "isolated": ["wks07"]})
 
 
+class Settings(Base):
+    def paused_before_isolation(self):
+        self.clock.at = (30, lambda: cases.hold(self.state, "a1", "ana"))
+        self.alert()
+        self.watch()
+        self.assertEqual(self.case().state, "paused")
+        cases.resume(self.state, "a1")
+        J.append(self.state, "a1", "resumed", by="ana")
+        self.main, self.key = [], [Reply("APPROVE")]
+
+    def test_a_case_can_be_resumed_after_the_settings_that_paused_it_are_fixed(self):
+        self.paused_before_isolation()
+        with (self.root / "tools.toml").open("a") as f:
+            f.write("\n# a fix\n")
+        self.watch()
+        self.assertEqual(self.case().state, "contained", self.case().paused_why)
+
+    def test_the_second_key_is_still_a_different_model_when_a_case_is_resumed(self):
+        self.paused_before_isolation()
+        self.watch(models=self.models(main_name="qwen-9b", key_name="qwen-9b"))
+        self.assertEqual(self.case().state, "paused")
+        self.assertIn("different model", self.case().paused_why)
+        self.assertEqual(self.blocked()["isolated"], [])
+
+    def test_a_pursuit_that_breaks_pauses_instead_of_breaking_on_every_pass(self):
+        self.paused_before_isolation()
+        with mock.patch.object(pursuit.Pursuit, "contain", side_effect=RuntimeError("boom")):
+            self.watch()
+        self.assertEqual(self.case().state, "paused")
+
+
+class Contained(Base):
+    def test_an_action_that_was_refused_is_named_when_the_case_is_contained(self):
+        bad = tools(call("block_destination", 5, host="wks07", address="198.51.100.7"))
+        self.main = [tools(READ), report(), bad, bad, bad]
+        self.key = [Reply("Verdict: malicious"), Reply("APPROVE")]
+        self.alert()
+        self.watch()
+        self.assertEqual(self.case().state, "contained")
+        self.assertTrue(any("CONTAINED" in ln and "NOT done: block_destination on wks07" in ln for ln in self.narration()))
+
+
 class OldFailures(Base):
     def test_an_attempt_that_failed_once_does_not_block_the_case_after_the_fix(self):
         real = pursuit.Registry.call

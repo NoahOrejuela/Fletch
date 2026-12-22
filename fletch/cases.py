@@ -220,7 +220,7 @@ def _pursuit(k: str, e: dict) -> tuple[str, str] | None:
     if k == "pursue_verify":
         if e.get("tool") == "recheck":
             return "VERIFY", f"recheck {int(e.get('recheck', 0)) + 1}: every change still in effect, no new activity"
-        return "VERIFY", (f"{e.get('tool')} {_args(e.get('args'))} · " + ("in effect" if e.get("ok") else "NOT in effect")
+        return "VERIFY", (f"{e.get('tool')} {_args(e.get('args'))} · " + {True: "in effect", None: "could not be checked"}.get(e.get("ok"), "NOT in effect")
                           + (" · after a stop" if e.get("recovered") else ""))
     if k == "pursue_paused":
         return "PAUSED", f"{_one_line(e.get('why'), 200)} · fletch case resume {case} | fletch case release {case}"
@@ -229,7 +229,8 @@ def _pursuit(k: str, e: dict) -> tuple[str, str] | None:
             return "REHEARSED", f"{e.get('actions')} action(s) would run on {', '.join(e.get('targets') or [])}"
         if e.get("queued"):
             return "QUEUED", f"{e.get('actions')} action(s) waiting for a person · fletch queue list"
-        return "CONTAINED", (f"{e.get('actions')} action(s) on {', '.join(e.get('targets') or [])}, each verified · "
+        left = f" · NOT done: {', '.join(e['not_done'])}" if e.get("not_done") else ""
+        return "CONTAINED", (f"{e.get('actions')} action(s) on {', '.join(e.get('targets') or [])}, each verified{left} · "
                              f"containment is not removal · fletch case release {case} when it is clean")
     if k == "pursue_undo":
         return "RELEASE", f"{e.get('tool')} {_args(e.get('args'))} (undoing {e.get('after')}) · " + \
