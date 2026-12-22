@@ -309,7 +309,7 @@ The pieces a confident malicious verdict will need before anything acts on it on
   have; the verify tool exists, is read, and gets exactly its own arguments. The starter tools gain unblock, release
   and check commands, and the example script keeps state so its checks answer as real ones would.
 - **Responses in the skill.** `Respond:` under an M node names tools and maps their arguments to roles. Lint refuses
-  a line that could not be carried out (see the README). The three shipped relay and brute-force skills carry one.
+  a line that could not be carried out (see [Writing a skill](docs/writing-skills.md#prescribing-a-response)). The three shipped relay and brute-force skills carry one.
 - **Protected assets.** `protect` in scope.toml, with the scope syntax; loopback, link-local, unspecified addresses,
   and Fletch's own host names, addresses and model servers (`self_assets`) are always protected, so a response cannot
   cut Fletch off from its model.
@@ -321,7 +321,7 @@ A malicious verdict at high confidence is carried out on its own: scope, preserv
 model's part is narrow on purpose: it fills in the arguments of the actions the skill prescribes, from the evidence it
 is shown. Everything else, what may happen, in what order, whether it worked, is code.
 
-- **The gate.** Six conditions (README). The second key must be a different model by name; nothing requires a
+- **The gate.** Six conditions ([Unattended mode](docs/unattended.md#pursuit-a-confident-verdict-carried-out)). The second key must be a different model by name; nothing requires a
   different server, since a small deployment may serve both from one llama.cpp router. `fletch doctor` says when the
   two names are the same, and the gate then skips with that reason.
 - **One pipeline per action.** STOP and holds; planned and not already done; registry checks; the rule's bounds;
