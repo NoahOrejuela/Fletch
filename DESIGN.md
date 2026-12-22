@@ -403,6 +403,23 @@ second stage: in 5 of 6 replays of that turn, against none on 0.14. Bringing the
 sentence saying which stage this is, which no prompt had ever said. The tool had been covering for a missing fact, so
 the fact went in and the tool stayed out. A removal is measured like an addition, or not at all.
 
+**Before and after.** Same machine (two CPU cores, llama.cpp), same time limits, one run of each, so these are readings
+and not rates:
+
+| Run | 0.14 | 0.15 |
+|---|---|---|
+| Attack end to end, 9B, to verdict | 22.8 min, 7 turns (24.0 and 3 in an earlier build) | 12.4 min, 2 turns; contained and verified |
+| Its benign twin end to end, 9B | malicious, 32.2 min, 15 turns | suspicious (right), 28.3 min, 3 turns |
+| Bench 15 FRUITSHELL, 9B | pass, 15.5 min, 3 steps | pass, 11.5 min, 4 steps |
+| Bench 16 its twin, 9B | right verdict, report left out a file name, 13.1 min, 5 steps | pass, 16.0 min, 8 steps |
+| Bench 02 brute force that got in, 9B | pass, 24.5 min (other work running), 6 steps | pass, 9.5 min, 5 steps |
+| Bench 15, 4B | pass, unverified report, 13.8 min, 5 steps | pass, verified, 16.4 min, 8 steps (10.3 and 5 one commit earlier) |
+| Bench 02, 4B | pass, 8.3 min, 5 steps, 1 refusal | pass, 10.3 min, 9 steps, 5 refusals |
+
+The 9B is better off. The 4B gets the same verdicts with more refused handoffs: it tends to copy the example line number
+from the prompt. On the way, 0.15 was worse than 0.14 on the twin in two builds, which is how the two rules above
+(no leaving a tree, say which stage this is) were found.
+
 **Would go next, if nobody uses them.** They work and were asked for, so they stay until someone decides:
 `report build --interactive`, the `fingerprint` command (the report has the same section), and `improve`, which has not
 yet been shown to raise a held-out score.
