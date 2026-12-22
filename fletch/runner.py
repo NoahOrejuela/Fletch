@@ -111,6 +111,7 @@ class Run:
     model_seconds: float = 0.0  # time spent waiting on the model: tokens_out over this is its writing speed
     found: list[dict] = field(default_factory=list)  # lines the model recorded as it worked: {id, line, quote, why}
     prefetched: list[str] = field(default_factory=list)  # what code read before the first turn, as shown
+    case: str = ""  # unattended: the case this run belongs to
     error: str = ""
     evidence: Store = field(default_factory=Store)
 
@@ -181,7 +182,7 @@ class Runner:
             if not s.triggers:
                 continue
             lines = [(r.id, line.strip()) for r in run.evidence.records.values() if r.intact()
-                     for line in r.text.splitlines()[1:] if s.matches(line)]
+                     for line in r.text.splitlines() if s.matches(line)]
             if lines:  # the line with the most of this skill's triggers stands for it
                 best = max(lines, key=lambda x: sum(tr.lower() in x[1].lower() for tr in s.triggers))
                 found.append((len(lines), s, best))
@@ -533,7 +534,8 @@ class Runner:
     # -- the run -------------------------------------------------------------------------------------------------
     def run(self, task: str) -> Run:
         t = self.temperament
-        run = Run(task, t.name, list(self.quiver.skills), self.reason, shadow=self.registry.dry_run)
+        run = Run(task, t.name, list(self.quiver.skills), self.reason, shadow=self.registry.dry_run,
+                  case=self.case)
         self.steps_left = t.max_steps
         deadline = time.monotonic() + t.max_seconds
         self.registry.until = deadline

@@ -27,13 +27,21 @@ def _digest(prev: str, entry: dict) -> str:
     return hashlib.sha256((prev + "\n" + body).encode()).hexdigest()
 
 
-def _last_hash(path: Path) -> str:
-    if not path.is_file() or path.stat().st_size == 0:
-        return GENESIS
-    with path.open("rb") as f:
-        f.seek(max(0, path.stat().st_size - 65536))
-        lines = f.read().splitlines()
-    return json.loads(lines[-1])["hash"]
+def _last_hash(path: Path) -> tuple[str, bool]:
+    """(hash of the last whole line, whether the file ends mid-line). A crash can cut the last line short: the next
+    one goes on a line of its own and follows the last whole one, so the log keeps working and `verify` still names
+    the damaged line."""
+    size = path.stat().st_size if path.is_file() else 0
+    for back in (65536, size):  # the tail is enough unless its last line is longer than that
+        if not size:
+            break
+        with path.open("rb") as f:
+            f.seek(max(0, size - back))
+            data = f.read()
+        for line in reversed(data.splitlines()):
+            with contextlib.suppress(ValueError, KeyError, TypeError):
+                return json.loads(line)["hash"], not data.endswith(b"\n")
+    return GENESIS, bool(size)
 
 
 class Audit:
@@ -46,12 +54,12 @@ class Audit:
         with os.fdopen(fd, "a", encoding="utf-8") as f, _win_lock(self.path):
             if fcntl:
                 fcntl.flock(f, fcntl.LOCK_EX)  # two writers must not both chain onto the same last line
-            prev = _last_hash(self.path)
+            prev, torn = _last_hash(self.path)
             entry = {"t": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "kind": kind,
                      **fields, "prev": prev}
             entry = json.loads(json.dumps(entry, ensure_ascii=False, default=str))  # hash exactly what is stored
             entry["hash"] = _digest(prev, entry)
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            f.write(("\n" if torn else "") + json.dumps(entry, ensure_ascii=False) + "\n")
         return entry
 
 
@@ -81,21 +89,35 @@ def _win_lock(log: Path):
         os.close(fd)
 
 
+def entries(path: str | Path) -> list[dict]:
+    """Every whole line, in order; one a crash cut short is left out (`verify` reports it)."""
+    out = []
+    if Path(path).is_file():
+        for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+            with contextlib.suppress(ValueError):
+                out.append(json.loads(line))
+    return out
+
+
 def verify(path: str | Path) -> tuple[bool, str]:
-    """(ok, message). The message names the first line that breaks the chain."""
+    """(ok, message). The message names the first line that breaks the chain, or the lines a crash cut short."""
     path = Path(path)
     if not path.is_file():
         return True, "no audit log yet"
-    prev, n = GENESIS, 0
+    prev, n, damaged = GENESIS, 0, []
     with path.open(encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
             try:
                 entry = json.loads(line)
-            except json.JSONDecodeError:
-                return False, f"line {n} is not valid JSON"
+            except ValueError:
+                damaged.append(n)  # the next line must still follow the last whole one
+                continue
             if entry.get("prev") != prev:
                 return False, f"line {n} does not follow line {n - 1}: a line was removed, inserted or reordered"
             if entry.get("hash") != _digest(prev, entry):
                 return False, f"line {n} was edited"
             prev = entry["hash"]
+    if damaged:
+        return False, (f"line {', '.join(map(str, damaged[:5]))} is not valid JSON (cut short by a crash, or damaged); "
+                       f"the other {n - len(damaged)} lines chain intact")
     return True, f"{n} lines, chain intact"

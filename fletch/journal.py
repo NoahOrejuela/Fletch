@@ -4,9 +4,11 @@ state/cases/<id>.journal.jsonl is appended and synced to disk before the step it
 point leaves a record of what may already have happened. A case's state is never stored on its own; it is worked out
 by replaying the journal (`replay`), so there is nothing to drift out of step with it.
 
-An action moves through: planned -> approved -> started -> done | failed -> verified | unverified -> undone. One that
-started and never finished (the watcher was killed while the tool ran) is checked on recovery, never run again: its
-verify check says whether it took effect, and when the check cannot tell, the case pauses as uncertain for a person.
+An action moves through: approved -> started -> done -> verified | unverified | failed -> undone | undo_failed.
+`failed` means the tool failed and its check shows no effect; a tool that failed (or was killed, or timed out) and may
+have worked all the same is `unverified`, so release still covers it. One that started and never finished (the watcher
+was killed while the tool ran) is checked on recovery, never run again. A change found gone later is `lapsed`.
+Others: refused (a check said no), queued (for a person), rehearsed.
 """
 
 from __future__ import annotations
@@ -21,8 +23,7 @@ from pathlib import Path
 
 from .cases import case_dir, check_id
 
-ACTION_STATES = ("planned", "approved", "started", "done", "failed", "verified", "unverified", "undone",
-                 "undo_failed", "rehearsed", "refused", "queued")
+IN_EFFECT = ("started", "done", "verified", "unverified", "undo_failed")
 OPEN = ("pursuing", "paused", "contained")  # a pursuit in one of these owns its host: a second alert attaches to it
 
 
@@ -67,19 +68,19 @@ class Action:
     args: dict
     target: str = ""
     source: str = "pursuit"  # pursuit | rule (a rule's `auto` call during the run)
-    state: str = "planned"
+    state: str = "approved"
     disruptive: bool = False
     undo: str = ""
     provenance: dict = field(default_factory=dict)  # argument -> {"id", "quote"}
     temperament: str = ""
     t: float = 0  # when it reached its current state
-    done_at: float = 0  # when it ran (0: never ran)
+    done_at: float = 0  # when it started to run (0: never ran)
     result: str = ""
 
     @property
     def in_effect(self) -> bool:
-        """It ran and has not been undone: release has something to reverse."""
-        return self.state in ("done", "verified", "unverified", "undo_failed")
+        """It ran, or may have, and has not been undone: release has something to reverse."""
+        return self.state in IN_EFFECT
 
 
 @dataclass
@@ -88,11 +89,11 @@ class Case:
     state: str = ""  # '' (no pursuit) | pursuing | paused | contained | released | skipped | closed
     plan: dict = field(default_factory=dict)  # the open event: everything the pursuit needs, so it can resume
     phase: str = ""
+    phases_done: set[str] = field(default_factory=set)  # since the case was opened or last resumed
     actions: dict[str, Action] = field(default_factory=dict)
     paused_why: str = ""
     refusals: int = 0  # second-key refusals
-    attached: list[str] = field(default_factory=list)
-    opened: float = 0
+    since: float = 0  # when the pursuit started, or carried on after a resume: its time limit counts from here
     contained_at: float = 0
     rechecks: int = 0
     reminded: float = 0
@@ -106,10 +107,10 @@ class Case:
     def in_effect(self) -> list[Action]:
         return [a for a in self.actions.values() if a.in_effect]
 
-    def done_like(self, tool: str, args: dict) -> Action | None:
-        """The same call already ran (or is running): never twice."""
-        return next((a for a in self.actions.values() if a.tool == tool and a.args == args
-                     and a.state in ("started", "done", "verified", "unverified", "undo_failed")), None)
+    def standing(self, tool: str, target: str) -> Action | None:
+        """The pursuit's own action with this tool on this target, if it is in effect: never done twice."""
+        return next((a for a in self.in_effect() if a.source == "pursuit" and a.tool == tool
+                     and a.target.lower() == target.lower()), None)
 
 
 def replay(state: Path, case: str) -> Case:
@@ -118,7 +119,7 @@ def replay(state: Path, case: str) -> Case:
         c.events.append(e)
         ev = e.get("event")
         if ev == "open":
-            c.state, c.plan, c.opened = "pursuing", e, e.get("ts", 0)
+            c.state, c.plan, c.since = "pursuing", e, e.get("ts", 0)
         elif ev == "skipped":
             c.state = c.state or "skipped"
         elif ev == "scoped":
@@ -126,6 +127,9 @@ def replay(state: Path, case: str) -> Case:
             c.scope_counts = e.get("counts", {})
         elif ev == "phase":
             c.phase = e.get("phase", "")
+            c.since = c.since or e.get("ts", 0)
+            if e.get("status") == "done":
+                c.phases_done.add(c.phase)
         elif ev == "action":
             a = c.actions.get(e["id"])
             if a is None:
@@ -134,7 +138,7 @@ def replay(state: Path, case: str) -> Case:
                 if k in e:
                     setattr(a, k, e[k])
             a.state, a.t = e.get("state", a.state), e.get("ts", 0)
-            if a.state in ("done", "failed"):
+            if a.state == "started":
                 a.done_at = e.get("ts", 0)
             a.result = e.get("result", a.result)
         elif ev == "key" and e.get("answer") == "refuse":
@@ -143,8 +147,9 @@ def replay(state: Path, case: str) -> Case:
             c.state, c.paused_why = "paused", e.get("why", "")
         elif ev == "resumed":
             c.state, c.paused_why, c.refusals = "pursuing", "", 0
+            c.phases_done, c.since = set(), 0  # looked at afresh, with its time again, whatever happened meanwhile
         elif ev == "contained":
-            c.state, c.contained_at = "contained", e.get("ts", 0)
+            c.state, c.contained_at, c.rechecks = "contained", e.get("ts", 0), 0
         elif ev == "recheck":
             c.rechecks += 1
             c.scope_counts = {**c.scope_counts, **e.get("counts", {})}
@@ -154,8 +159,6 @@ def replay(state: Path, case: str) -> Case:
             c.state = "released" if not c.in_effect() else c.state
         elif ev == "closed":
             c.state = "closed"
-        elif ev == "attached":
-            c.attached.append(e.get("alert", ""))
     return c
 
 
@@ -174,6 +177,3 @@ def open_on(state: Path, host: str) -> Case | None:
 def every(state: Path) -> list[Case]:
     return [replay(state, p.name[: -len(".journal.jsonl")]) for p in sorted(case_dir(state).glob("*.journal.jsonl"))]
 
-
-def iso(t: float) -> str:
-    return _iso(t) if t else ""

@@ -204,7 +204,7 @@ class Gate(Base):
         self.alert("a2")
         out = self.watch(models=(lambda: self.fail("no run for an attached alert"), None))
         self.assertIn("attached to case a1", out.skipped[0])
-        self.assertEqual(self.case().attached, ["a2"])
+        self.assertEqual([e["alert"] for e in self.case().events if e["event"] == "attached"], ["a2"])
         self.assertIn("ATTACH", self.labels())
 
 

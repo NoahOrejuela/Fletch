@@ -43,6 +43,7 @@ from . import cases
 from . import journal as J
 from .model import ModelError, split_thinking
 from .provenance import find, tokens
+from .review import CORE_SECTIONS, split_sections
 from .scope import ScopeViolation, protected, self_assets
 from .skills import NODE, responses
 from .tools import Registry, ToolError
@@ -230,9 +231,9 @@ def gate(op, st, cfg, rule, case: str, alert: dict, run, model, verifier, led) -
 
 
 def _summary(report: str) -> str:
-    m = re.search(r"(?ims)^#+\s*summary\s*$(.*?)(?=^#+\s|\Z)", report or "")
-    text = " ".join((m.group(1) if m else report or "").split())
-    return text[:600]
+    """The report's Summary section, on one line."""
+    text = next((t for n, t in split_sections(report, CORE_SECTIONS + ("Path",)) if n == "Summary"), report)
+    return re.sub(r"^\W*summary\W*", "", " ".join(text.split()), flags=re.I)[:600]
 
 
 # ---- the engine -------------------------------------------------------------------------------------------------------
@@ -299,11 +300,10 @@ class Pursuit:
         if self.recover() == "paused":
             return "paused"
         p = self.p
-        done = {e.get("phase") for e in self.c.events if e.get("event") == "phase" and e.get("status") == "done"}
         steps = (["scope", "preserve", "contain"] if p.order == "preserve-first"
                  else ["scope", "contain-light", "preserve", "contain"])
         for phase in steps:
-            if phase in done:
+            if phase in self.c.phases_done:
                 continue
             self.j("phase", phase=phase, status="start")
             self.note("pursue_phase", phase=phase.replace("contain-light", "contain (least disruptive first)"))
@@ -314,7 +314,8 @@ class Pursuit:
         return self.finish()
 
     def recover(self) -> str:
-        """An action that started and never finished: checked, never run again."""
+        """An action that started and never finished: checked, never run again. When the check cannot tell, it is kept
+        as unverified, so release covers it and the operator is told once."""
         for a in list(self.c.actions.values()):
             if a.state not in ("started", "approved"):
                 continue
@@ -323,8 +324,14 @@ class Pursuit:
                 continue
             ok, text = self.check(a.tool, a.args)
             if ok is None:
-                return self.pause(f"{a.tool} {cases._args(a.args)} may or may not have run (the watcher stopped while "
-                                  f"it ran) and its check could not tell: {text[:160]}")
+                why = (f"{a.tool} {cases._args(a.args)} may or may not have run (the watcher stopped while it ran) and "
+                       f"its check could not tell: {text[:160]}")
+                self.j("action", id=a.id, state="unverified", result=why)
+                if self.c.state == "pursuing":
+                    return self.pause(why)
+                self.note("problem", text=why, by="code")
+                self.notify("problem", {"text": why, "release": f"fletch case release {self.case}"})
+                continue
             self.j("action", id=a.id, state="verified" if ok else "failed", result=f"recovered after a stop: {text[:300]}")
             self.note("pursue_verify", tool=a.tool, args=a.args, ok=ok, recovered=True)
         return ""
@@ -411,8 +418,14 @@ class Pursuit:
         return self.contain(disruptive=False)
 
     def contain(self, disruptive: bool | None = None) -> str:
-        """The prescribed actions on every target. Those whose only role is the target are filled in by code; the
-        rest go to the model, which sees the evidence lines and the candidates for each role."""
+        """The prescribed actions on every target, least disruptive first. Those whose only role is the target are
+        filled in by code; the rest go to the model, which sees the evidence lines and the candidates for each role.
+        What an earlier pass did is looked at first: a change that is gone is done again, one that holds is not."""
+        for a in [a for a in self.c.in_effect() if a.source == "pursuit"]:
+            ok, text = self.check(a.tool, a.args)
+            if ok is not None:
+                self.j("action", id=a.id, state="verified" if ok else "lapsed", result=text[:OUTPUT_CHARS])
+                self.note("pursue_verify", tool=a.tool, args=a.args, ok=ok)
         wanted = []
         for target in self.targets:
             for a in self.plan["actions"]:
@@ -420,14 +433,13 @@ class Pursuit:
                     continue
                 wanted.append({**a, "target": target})
         wanted.sort(key=lambda a: a["disruptive"])  # least disruptive first, whatever order the skill wrote
-        code_filled = [w for w in wanted if set(w["roles"].values()) <= {"target"}]
-        for w in [w for w in wanted if w not in code_filled]:
-            if not self.model_fill(w):
-                if self.c.state != "pursuing":
-                    return "paused"
-        for w in code_filled:
-            args = {arg: w["target"] for arg in w["roles"]}
-            self.pipeline(w, args)
+        for w in wanted:
+            if self.c.standing(w["tool"], w["target"]):
+                continue
+            if set(w["roles"].values()) <= {"target"}:
+                self.pipeline(w, {arg: w["target"] for arg in w["roles"]})
+            else:
+                self.model_fill(w)
             if self.c.state != "pursuing":
                 return "paused"
         return ""
@@ -442,7 +454,7 @@ class Pursuit:
                                             for tok in tokens(q, tool.args[arg].get("kind", ""))} - set(self.targets)
                             if arg not in bounded or fits(tok, bounded[arg]))  # never offer what code would refuse
                 for arg in roles}
-        left = self.p.max_minutes - (time.time() - self.c.opened) / 60
+        left = self.p.max_minutes - (time.time() - self.c.since) / 60
         changes_left = self.p.max_changes - self.changes()
         evidence = "\n".join(f"[{rid}] {q}" for rid, q in self.plan["quotes"])
         system = (
@@ -497,12 +509,15 @@ class Pursuit:
 
     # -- one action ------------------------------------------------------------------------------------------------
     def changes(self) -> int:
-        return sum(1 for a in self.c.actions.values() if a.source == "pursuit"
-                   and a.state in ("started", "done", "verified", "unverified", "undo_failed", "rehearsed", "queued"))
+        return sum(1 for a in self.c.actions.values() if a.source == "pursuit" and self.counted(a))
 
     def isolated(self) -> set[str]:
-        return {a.target.lower() for a in self.c.actions.values() if a.disruptive
-                and a.state in ("started", "done", "verified", "unverified", "undo_failed", "rehearsed", "queued")}
+        return {a.target.lower() for a in self.c.actions.values() if a.disruptive and self.counted(a)}
+
+    @staticmethod
+    def counted(a) -> bool:
+        """It uses up the case's budget: in effect, or as good as (queued for a person, or rehearsed)."""
+        return a.in_effect or a.state in ("rehearsed", "queued")
 
     def bounds(self, tool: str) -> list[tuple[str, object]]:
         rule = self.rule.auto.get(tool, {}) if self.rule else {}
@@ -522,12 +537,9 @@ class Pursuit:
             return "paused", self.pause("the kill switch (state/STOP) is set")
         if cases.held(st.root, self.case):
             return "paused", self.pause("the case is held (fletch case resume to continue)")
-        # 2. planned, and not already done
+        # 2. planned (contain() has already left out what is in effect)
         if not any(a["tool"] == w["tool"] for a in self.plan["actions"]):
             return self.refuse(w, args, f"{w['tool']} is not an action the skill prescribes")
-        if (prior := self.c.done_like(w["tool"], args)) is not None:
-            self.note("pursue_check", what=f"{w['tool']} {cases._args(args)}", ok=True, why=f"already done ({prior.id})")
-            return "done", f"already done as {prior.id}"
         # 3. the registry's own checks: argument rules, scope, temperament
         try:
             tool.argv(args)
@@ -565,7 +577,7 @@ class Pursuit:
             return "paused", self.pause(f"the case's cap of {p.max_changes} change(s) is reached")
         if tool.disruptive and w["target"].lower() not in self.isolated() and len(self.isolated()) >= p.max_hosts_isolated:
             return "paused", self.pause(f"the cap of {p.max_hosts_isolated} disrupted host(s) is reached")
-        if (time.time() - self.c.opened) / 60 > p.max_minutes:
+        if (time.time() - self.c.since) / 60 > p.max_minutes:
             return "paused", self.pause(f"the pursuit's time limit of {p.max_minutes:g} min is reached")
         if fingerprint(self.op.root) != self.plan["fingerprint"]:
             return "paused", self.pause("the operator's tools, temperaments, scope or rules changed since the plan")
@@ -609,13 +621,8 @@ class Pursuit:
             status, text, _ = self.registry().call(tool.name, args, frozenset({tool.name}))
         except (ToolError, ScopeViolation) as exc:
             status, text = "failed", str(exc)
-        self.j("action", id=aid, state="done" if status == "ok" else "failed", result=text[:OUTPUT_CHARS])
+        self.j("action", id=aid, state="done", result=text[:OUTPUT_CHARS])
         self.note("pursue_action", tool=tool.name, args=args, status=status)
-        if status != "ok":
-            return "paused", self.pause(f"{tool.name} {cases._args(args)} failed: {text[:200]}")
-        if not tool.verify:
-            self.j("action", id=aid, state="unverified", result="no verify check")
-            return "paused", self.pause(f"{tool.name} has no verify check")
         time_left = tool.settle
         while time_left > 0:  # settle, still listening for STOP: a person stopping it now should not wait
             if st.stop.exists():
@@ -623,9 +630,15 @@ class Pursuit:
             from .unattended import _sleep
             _sleep(min(0.5, time_left))
             time_left -= 0.5
-        ok, text = self.check(tool.name, args)
-        self.j("action", id=aid, state="verified" if ok else "unverified", result=text[:OUTPUT_CHARS])
+        ran, (ok, text) = text, self.check(tool.name, args)  # checked even when the tool failed: a script that ran
+        state = ("verified" if ok and status == "ok" else      # out of time may still have done its work
+                 "failed" if ok is False and status != "ok" else "unverified")
+        self.j("action", id=aid, state=state, result=text[:OUTPUT_CHARS])
         self.note("pursue_verify", tool=tool.name, args=args, ok=bool(ok))
+        if status != "ok":
+            effect = {True: "yet its check shows it in effect", False: "and its check shows no effect"}.get(
+                ok, "and its check could not tell whether it took effect")
+            return "paused", self.pause(f"{tool.name} {cases._args(args)} failed ({ran[:160]}), {effect}")
         if not ok:
             return "paused", self.pause(f"{tool.name} {cases._args(args)} ran but its check does not show it in "
                                         f"effect: {text[:160]}")
@@ -679,9 +692,9 @@ class Pursuit:
     def finish(self) -> str:
         acts = [a for a in self.c.actions.values() if a.source == "pursuit"]
         ran = [a for a in acts if a.state in ("verified", "rehearsed", "queued")]
-        bad = [a for a in acts if a.state in ("unverified", "failed")]
+        bad = [a for a in acts if a.state == "unverified"]
         if bad:
-            return self.pause(f"{len(bad)} action(s) did not take effect")
+            return self.pause(f"{len(bad)} action(s) could not be checked: " + ", ".join(a.tool for a in bad))
         if not ran:
             return self.pause("no prescribed action could be carried out; see the refusals")
         if self.rehearse or all(a.state == "queued" for a in ran):
@@ -706,7 +719,8 @@ class Pursuit:
         for a in self.c.in_effect():
             ok, text = self.check(a.tool, a.args)
             if not ok:
-                drifted.append(f"{a.tool} {cases._args(a.args)} no longer shows in effect")
+                drifted.append(f"{a.tool} {cases._args(a.args)} " + (
+                    "no longer shows in effect" if ok is False else f"could not be checked: {text[:80]}"))
         counts, reg = {}, self.registry()
         for key, before in self.counts.items():
             name, args = key.split(":", 1)
@@ -728,11 +742,12 @@ class Pursuit:
             self.note("pursue_verify", tool="recheck", args={}, ok=True, recheck=self.c.rechecks)
 
     def remind(self) -> None:
-        hours = self.p.remind_after_hours
-        since = max(self.c.contained_at, self.c.reminded)
-        if self.c.state == "contained" and time.time() - since >= hours * 3600:
+        """Changes left in effect are never forgotten, contained or paused: one that nobody is told about stays."""
+        hours, left = self.p.remind_after_hours, self.c.in_effect()
+        since = max([self.c.contained_at, self.c.reminded] + [a.done_at for a in left])
+        if left and time.time() - since >= hours * 3600:
             self.j("reminder")
-            self.note("pursue_reminder", hours=hours, actions=len(self.c.in_effect()))
+            self.note("pursue_reminder", hours=hours, actions=len(left), state=self.c.state)
             self.notify("reminder", {"hours": hours, "in_effect": [{"tool": a.tool, "args": a.args}
                                                                    for a in self.c.in_effect()],
                                      "release": f"fletch case release {self.case}"})

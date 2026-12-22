@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .evidence import IOC, LINE_REF, REF, Store
+from .evidence import IOC, LINE_REF, REF, Store, norm
 from .policy import CONFIDENCE
 from .skills import END_VERDICT, Skill, checks, flow, flow_start
 
@@ -40,7 +40,7 @@ def read_verdict(report: str) -> str:
 
 
 def _header(name: str) -> re.Pattern:
-    return re.compile(rf"^\s*(?:#+\s*)?\**{re.escape(name)}\**\s*:?(?:\s*\*+)?", re.I)  # **Evidence:** too
+    return re.compile(rf"^\s*(?:#+\s*)?\**{re.escape(name)}(?![\w-])\**\s*:?(?:\s*\*+)?", re.I)  # **Evidence:** too
 
 
 def has_section(report: str, name: str) -> bool:
@@ -164,7 +164,7 @@ class Review:
     verdict: str = ""
     gaps: list[str] = field(default_factory=list)
     cited: list[dict] = field(default_factory=list)  # {"id", "quote"} for every grounded bullet
-    corroboration: int = 0  # distinct evidence lines behind the verdict
+    corroboration: int = 0  # distinct log lines behind the verdict (one read twice is still one)
     missing_sections: list[str] = field(default_factory=list)
     ungrounded: list[str] = field(default_factory=list)
     walk: Walk = field(default_factory=Walk)
@@ -197,7 +197,7 @@ def review(report: str, skill: Skill, store: Store, task: str) -> Review:
     r.missing_sections = [s for s in sections if not has_section(report, s)]
     if r.missing_sections:
         r.gaps.append("missing sections: " + ", ".join(r.missing_sections))
-    lines: set[tuple[str, int, str]] = set()
+    lines: set[str] = set()
     for n, bullet in enumerate(evidence_lines(report, sections), 1):
         refs = [m.group(0) for m in LINE_REF.finditer(bullet)]
         if refs:  # cited by line number: the line itself is the quote, checked by looking it up
@@ -208,7 +208,7 @@ def review(report: str, skill: Skill, store: Store, task: str) -> Review:
                 continue
             for rid, num, line in (f for f in found if f[0]):
                 r.cited.append({"id": rid, "quote": line, "line": num})
-                lines.add((rid, num - 1, ""))
+                lines.add(norm(line))
             continue
         ids = [f"E{i}" for i in REF.findall(bullet)]
         quotes = quoted(bullet)
@@ -224,8 +224,8 @@ def review(report: str, skill: Skill, store: Store, task: str) -> Review:
             continue
         rid, quote = hit
         r.cited.append({"id": rid, "quote": quote})
-        line = store.get(rid).line_of(quote)
-        lines.add((rid, line, "" if line >= 0 else quote.lower()))
+        n_line = store.get(rid).line_of(quote)
+        lines.add(norm(store.get(rid).line(n_line + 1) if n_line >= 0 else quote))
     r.corroboration = len(lines)
     if not r.cited:
         r.gaps.append("no Evidence bullet is backed by tool output")

@@ -247,7 +247,7 @@ def _pursuit(k: str, e: dict) -> tuple[str, str] | None:
     if k == "pursue_returned":
         return "RETURNED", "; ".join(e.get("problems") or [])[:220] + " · paused"
     if k == "pursue_reminder":
-        return "REMIND", (f"still contained after {e.get('hours'):g} h, {e.get('actions')} change(s) in effect · "
+        return "REMIND", (f"still {e.get('state') or 'contained'} after {e.get('hours'):g} h, {e.get('actions')} change(s) in effect · "
                           f"fletch case release {case}")
     if k == "pursue_resumed":
         return "RESUME", f"pursuit resumed by {e.get('by')}"

@@ -99,7 +99,7 @@ class Store:
         recs = [r for r in ([rec] if rec else self.records.values()) if r.intact()]
         best, where, line = (0.0, 0.0), "", ""
         for r in recs:
-            for raw in r.text.splitlines()[1:]:  # line 0 is the [E1] header the harness wrote
+            for raw in r.text.splitlines():
                 n = norm(raw)
                 if not n or not q:
                     continue

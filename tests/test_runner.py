@@ -116,7 +116,7 @@ class CheckpointRefusals(OperatorCase):
         self.assertIn("NetworkConnect", msg)
 
     def test_a_quote_like_nothing_seen_gets_no_hint(self):
-        [msg] = self.refused(handoff("fruitshell", REVSHELL, "user=admin approved this script"))
+        [msg] = self.refused(handoff("fruitshell", REVSHELL, "zzqq xxjj kkvv 0000 9999"))
         self.assertNotIn("closest line", msg)
 
     def test_a_refused_handoff_keeps_what_it_carried(self):

@@ -655,7 +655,7 @@ def _undo_due(st: State, led: dict, op: Operator, out: Pass) -> None:
         if item.get("action") and item.get("alert"):
             with contextlib.suppress(cases.CaseError):
                 a = J.replay(st.root, item["alert"]).actions.get(item["action"])
-                if a is not None and not a.in_effect:
+                if a is not None and a.state == "undone":  # anything less certain is undone again: that is harmless
                     st.log("unattended_expired", case=item["alert"], tool=item["tool"], after=item["after"], ok=True,
                            attempts=0, result="already released")
                     continue
@@ -814,9 +814,10 @@ def _pursuits(op: Operator, st: State, cfg: Config, led: dict, out: Pass, make_m
                 if lock.acquire(wait=5):
                     with lock:
                         out.notes.append(f"pursuit {c.id}: {eng.run()}")
-            elif c.state == "contained":
+            elif c.state in ("contained", "paused") and c.plan:
                 eng = Pursuit(op, st, cfg, rule, c.id, None, None)
-                eng.recheck()
+                if c.state == "contained":
+                    eng.recheck()
                 eng.remind()
         except Exception as exc:  # noqa: BLE001 - one case must not stop the watcher
             st.log("problem", case=c.id, text=f"pursuit pass: {type(exc).__name__}: {exc}"[:300], by="code")
@@ -937,10 +938,12 @@ def _handle(op: Operator, st: State, led: dict, cfg: Config, alert_path: Path, o
             runner.prefetch = [rule.read_first]
         logged = reg.on_call
 
-        def on_call(rec: dict) -> None:  # a rule's own action, journaled with its result so release can undo it
+        def on_call(rec: dict) -> None:
+            """A rule's own action, journaled with its result so release can undo it. One whose tool failed may still
+            have worked (it ran out of time, say): it stays on the books as unverified."""
             logged(rec)
             if rec.get("approval") == "rule" and act.pending and rec.get("status") in ("ok", "failed"):
-                J.append(st.root, alert_id, "action", id=act.pending, state="done" if rec["status"] == "ok" else "failed")
+                J.append(st.root, alert_id, "action", id=act.pending, state="done" if rec["status"] == "ok" else "unverified")
                 act.pending = ""
         reg.on_call = on_call
         run = runner.run(build_task(rule, alert))
