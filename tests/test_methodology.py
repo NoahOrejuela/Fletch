@@ -1,12 +1,15 @@
 """The 0.2 gates: evidence ids, verify-on-stop, corroboration, second opinion, scope, wrap-up, redaction, shadow."""
 
+import dataclasses
 import json
+import time
 import unittest
+from unittest import mock
 
-from fletch import config
+from fletch import config, runner
 from fletch.audit import verify
 from fletch.evidence import Store
-from fletch.model import Reply, ScriptedModel, call
+from fletch.model import ModelError, Reply, ScriptedModel, call
 from fletch.scope import Scope, load_scope
 from fletch.skills import SkillError, parse
 from fletch.tools import Registry, parse_tool
@@ -222,7 +225,7 @@ if __name__ == "__main__":
 
 
 class SmallModelTolerance(unittest.TestCase):
-    """What a 4B model did on a CPU bench: put the verdict word on the line under a bold header, and was still writing when a fixed report grace ran out."""
+    """What a 4B model did on a CPU bench: put the verdict word on the line under a bold header."""
 
     def test_the_verdict_word_may_sit_under_its_header(self):
         from fletch.review import read_verdict
@@ -230,26 +233,22 @@ class SmallModelTolerance(unittest.TestCase):
         self.assertEqual(read_verdict("## Verdict\n\n**Suspicious**"), "suspicious")
         self.assertEqual(read_verdict("Verdict:\nThe host looks fine."), "")  # a sentence is not a verdict
 
+
+class SlowServer(OperatorCase):
     def test_the_final_report_grace_grows_with_a_slow_server(self):
-        import time
-        from fletch import runner as rmod
+        def slow(_):
+            time.sleep(0.2)
+            return tools(READ)
+        r = self.runner([slow, lambda _: report() if self.model.until - time.monotonic() > 0.25 else Reply("")])
+        r.temperament = dataclasses.replace(r.temperament, max_steps=1)
+        with mock.patch.object(runner, "FINAL_GRACE", 0.01):
+            run = r.run(TASK)
+        self.assertEqual((run.stages[0].end, run.verdict), ("limit", "malicious"))
 
-        class Slow(ScriptedModel):
-            def chat(self, messages, tools):
-                if tools is None:  # the final report: slower than the fixed grace, faster than 2x the slowest reply
-                    return Reply("Summary: x\nVerdict: unknown") if self.until - time.monotonic() > 0.25 else Reply("")
-                time.sleep(0.2)
-                return super().chat(messages, tools)
-
-        r = rmod.Runner.__new__(rmod.Runner)
-        r.slowest, r.model, r.budget = 0.0, Slow([Reply("", [call("read_log", file="x")])]), 10_000
-        run = rmod.Run("t", "low", [], "")
-        old = rmod.FINAL_GRACE
-        rmod.FINAL_GRACE = 0.01
-        try:
-            r.ask(run, [{"role": "user", "content": "t"}], [{}], time.monotonic() + 5)
-            r.finish_without_tools(run, [{"role": "user", "content": "t"}], "write it")
-        finally:
-            rmod.FINAL_GRACE = old
-        self.assertGreaterEqual(r.slowest, 0.15)  # Windows clocks tick in ~16 ms steps
-        self.assertIn("Verdict: unknown", run.final)
+    def test_a_server_that_fails_during_the_repair_turn_does_not_lose_the_report(self):
+        def down(_):
+            raise ModelError("the model server failed: timed out")
+        r = self.runner([tools(READ), report(REPORT.replace("[E1:L2] ", "")), down])
+        run = r.run(TASK)
+        self.assertEqual((run.verdict, run.confidence, run.needs_review), ("malicious", "low", True))
+        self.assertIn("timed out", run.error)

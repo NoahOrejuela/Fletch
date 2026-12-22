@@ -253,8 +253,8 @@ def merge_report(old: str, new: str, names: tuple[str, ...]) -> str:
     return "\n".join(out).strip()
 
 
-def gaps_note(r: Review) -> str:
-    return ("[harness] Your report cannot be accepted yet:\n" + "\n".join(f"- {g}" for g in r.all_gaps) +
+def gaps_note(gaps: list[str]) -> str:
+    return ("[harness] Your report cannot be accepted yet:\n" + "\n".join(f"- {g}" for g in gaps) +
             '\nFix these, using tools if you need more evidence. Write only the sections that change (for example just '
             'the Path line, or one Evidence bullet): the rest of your report is kept. Evidence bullets cite a line by '
             'its number: - [E2:L5] why it matters.')
