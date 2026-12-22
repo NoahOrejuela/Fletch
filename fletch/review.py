@@ -345,13 +345,15 @@ def agreement(first: str, second: str) -> str:
 
 def confidence(r: Review, agreed: str, review_below: str) -> tuple[str, bool]:
     """(confidence, needs_review). agreed is '' when no second opinion was taken.
-    high: verified, a second model agrees, and where the skill has a decision tree, the Path walks it to the stated
-    verdict without a missing source on the way. medium: verified, but no second opinion, partial agreement, or a
-    path that rests on a missing source. low: anything unverified, or the models disagree.
-    A Path that does not walk the tree to the verdict caps the finding at medium and sends it to a human: the verdict
-    is then the model's, not the skill's. Never lowered toward benign: a disagreement goes to a human."""
+    high: verified, a second model agrees, and the skill's decision tree was walked by its Path to the stated verdict
+    without a missing source on the way. medium: verified, but no second opinion, partial agreement, a path that
+    rests on a missing source, or a skill with no decision tree. low: anything unverified, or the models disagree.
+    A skill with no tree never reaches high: two models can agree on a wrong reading, and without a tree there is
+    nothing but models behind the verdict (a benign twin reached high that way). A Path that does not walk the tree
+    to the verdict caps the finding at medium and sends it to a human: the verdict is then the model's, not the
+    skill's. Never lowered toward benign: a disagreement goes to a human."""
     path_fine = not r.walk.checked or r.walk.ok
-    if r.verified and agreed == "agree" and path_fine and not r.walk.missing:
+    if r.verified and agreed == "agree" and r.walk.checked and r.walk.ok and not r.walk.missing:
         level = "high"
     elif r.verified and agreed in ("", "partial", "agree"):
         level = "medium"

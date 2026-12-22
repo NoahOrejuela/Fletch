@@ -422,7 +422,8 @@ with the previous version kept for `--revert`. History is in `state/improve/hist
    listed, and writes only the sections that change: the rest of its report is kept.
 7. **Confidence.** High when the report is verified, its path walks the skill's tree to the verdict with no missing
    source on the way, and a second model, given only the raw evidence and the skill's tree, agrees (when the path
-   fails, high is out of reach and the second model is not asked); medium when verified alone; low
+   fails, high is out of reach and the second model is not asked). A skill with no decision tree tops out at medium:
+   two models can agree on a wrong reading, and without a tree nothing but models stands behind the verdict; medium when verified alone; low
    otherwise. Low confidence, a path that does not reach the verdict, any disagreement and any scope violation are
    flagged for human review.
 

@@ -365,6 +365,10 @@ less, and code checks more.
   This gives that check something that is not a model's reading.
 - **Second opinion.** It sees the skill's tree as well as the raw evidence, and is not asked when the path has
   already failed (high confidence is then out of reach).
+- **No tree, no high.** A skill without a decision tree tops out at medium confidence. In the 0.14 end-to-end run the
+  benign twin was routed to ir-malware-host (no tree): both models said malicious and it reached high, with no path
+  check or `Check:` pattern to stand against them. High now always has code-checked reasoning behind it, so the
+  pursuit gate and any `review_below = "high"` setting rest on more than two models' agreement.
 - **case_history.** In unattended runs, earlier cases that mention a value, with their verdicts.
 - **Speed in the record.** `run_end` logs tokens written, model seconds and tokens per second.
 
