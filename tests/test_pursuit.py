@@ -292,6 +292,18 @@ class Guard(Base):
 
 
 class Pauses(Base):
+    def test_nothing_is_contained_while_the_evidence_could_not_be_preserved(self):
+        real = pursuit.Registry.call
+
+        def broken(self_, name, args, visible):
+            return ("failed", "disk full", []) if name == "collect_triage" else real(self_, name, args, visible)
+        self.alert()
+        with mock.patch.object(pursuit.Registry, "call", autospec=True, side_effect=broken):
+            self.watch()
+        self.assertEqual(self.case().state, "paused")
+        self.assertIn("could not preserve evidence on wks07", self.case().paused_why)
+        self.assertEqual(self.blocked(), {"blocked": [], "isolated": []})
+
     def test_two_second_key_refusals_pause_the_case_and_nothing_runs(self):
         self.key = [Reply("Verdict: malicious"), Reply("REFUSE: 203.0.113.66 is the proxy"), Reply("I think so")]
         self.main = [tools(READ), report(), tools(FILL), tools(FILL)]
