@@ -45,7 +45,6 @@ from .model import ModelError, split_thinking
 from .provenance import find, tokens
 from .review import CORE_SECTIONS, split_sections
 from .scope import ScopeViolation, protected, self_assets
-from .skills import NODE, responses
 from .tools import Registry, ToolError
 
 KEYS = {"host_field", "auto", "preserve", "scope", "sources", "max_changes",
@@ -154,22 +153,6 @@ def _name(model) -> str:
     return str(getattr(model, "name", "") or "")
 
 
-def node_text(body: str, node: str) -> str:
-    """The end node's own words, without its Respond line."""
-    lines = body.splitlines()
-    for i, ln in enumerate(lines):
-        m = NODE.match(ln)
-        if m and m.group(1) == node:
-            out = [ln.strip()]
-            for nxt in lines[i + 1:]:
-                if NODE.match(nxt) or not nxt.startswith((" ", "\t")):
-                    break
-                if not nxt.strip().startswith("Respond:"):
-                    out.append(nxt.strip())
-            return " ".join(out)
-    return node
-
-
 def gate(op, st, cfg, rule, case: str, alert: dict, run, model, verifier, led) -> tuple[dict | None, str]:
     """(plan, '') when the pursuit may start, else (None, why). Six conditions, in order."""
     from .unattended import field_of, fingerprint, _recent, now
@@ -184,8 +167,8 @@ def gate(op, st, cfg, rule, case: str, alert: dict, run, model, verifier, led) -
         return None, "the run had no stages"
     skill = op.skills.get(run.stages[-1].skill)
     end = run.review.walk.end
-    plan_lines = responses(skill.body)[0].get(end, []) if skill else []
-    if not plan_lines:
+    node = skill.tree.nodes.get(end) if skill else None
+    if node is None or not node.respond:
         return None, f"end node {end or '(none)'} of {run.stages[-1].skill} prescribes no response (Respond:)"
     if verifier is None:
         return None, "no second-key model is set (FLETCH_VERIFY_MODEL)"
@@ -212,7 +195,7 @@ def gate(op, st, cfg, rule, case: str, alert: dict, run, model, verifier, led) -
     quotes = [(c["id"], c["quote"]) for c in run.review.cited if c.get("quote")]
     level = op.levels[rule.temperament]
     actions, dropped = [], []
-    for tool_name, roles in plan_lines:
+    for tool_name, roles in node.respond:
         tool = op.tools.get(tool_name)
         if tool is None or tool.risk not in level.allow:
             dropped.append(f"{tool_name} (not allowed at temperament {rule.temperament})")
@@ -221,7 +204,7 @@ def gate(op, st, cfg, rule, case: str, alert: dict, run, model, verifier, led) -
     if not actions:
         return None, "no prescribed action is allowed: " + "; ".join(dropped)
     return {"rule": rule.name, "temperament": rule.temperament, "skill": skill.name, "version": skill.version,
-            "end": end, "end_text": node_text(skill.body, end), "host": host, "targets": [host], "quotes": quotes,
+            "end": end, "end_text": node.text, "host": host, "targets": [host], "quotes": quotes,
             "actions": actions, "dropped": dropped, "fingerprint": fingerprint(op.root),
             "model": _name(model), "second_key_model": _name(verifier), "pursue": dataclasses.asdict(p),
             "verdict": run.verdict, "summary": _summary(run.final)}, ""

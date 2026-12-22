@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 
 from .evidence import IOC, LINE_REF, REF, Store, norm
 from .policy import CONFIDENCE
-from .skills import END_VERDICT, Skill, checks, flow, flow_start
+from .skills import Skill
 
 VERDICTS = ("malicious", "suspicious", "benign", "unknown")
 CORE_SECTIONS = ("Summary", "Evidence", "Verdict", "Next steps")
@@ -92,69 +92,78 @@ class Walk:
                 "missing": self.missing, "problems": self.problems}
 
 
+def _read_path(text: str) -> tuple[list[tuple[str, str, list[str]]], str]:
+    """([(node, answer, record ids)], the first part that is not a node). `Q1 yes [E2] -> Q2 no -> S1`"""
+    steps = []
+    for part in (p for p in ARROW.split(text) if p.strip(" `*_")):
+        m = STEP.match(part)
+        if not m:
+            return steps, part.strip()
+        answer = re.sub(r"\[?\bE\d{1,4}\b(?:\s*:?\s*L\d{1,5})?\]?", " ", m.group(2)).strip(" `*_.,:;()[]")
+        steps.append((m.group(1), " ".join(answer.lower().split()), [f"E{i}" for i in REF.findall(m.group(2))]))
+    return steps, ""
+
+
+def _shown(pattern: re.Pattern, store: Store) -> str:
+    """The first line of evidence a question's Check pattern matches, as `E1:L3 shows it: ...`, or ''."""
+    return next((f"{r.id}:L{n} shows it: {ln[:200]}" for r in store.records.values() if r.intact()
+                 for n, ln in enumerate(r.text.splitlines(), 1) if pattern.search(ln)), "")
+
+
 def check_path(report: str, skill: Skill, verdict: str, cited: set[str], store: Store | None = None) -> Walk:
     """Walk the report's last Path line through the skill's tree. `cited` holds the record ids that the Evidence
     bullets cite: a positive answer must name one of them. With the store, a question's `Check:` pattern is held
     against every line the tools returned: yes needs a line that matches, no must have none."""
-    tree = flow(skill.body)
+    tree = skill.tree
     if not tree:
         return Walk()
     w = Walk(checked=True)
     example = "e.g. `Path: Q1 yes [E2] -> Q2 no -> S1`"
+
+    def stop(why: str) -> Walk:
+        w.problems.append(why)
+        return w
     lines = PATH_LINE.findall(report)
     if not lines:
-        w.problems.append(f"there is no Path line: name every node you passed and the end node, {example}")
-        return w
+        return stop(f"there is no Path line: name every node you passed and the end node, {example}")
     w.text = lines[-1].strip(" `*_")
-    for seg in (s for s in ARROW.split(w.text) if s.strip(" `*_")):
-        m = STEP.match(seg)
-        if not m:
-            w.problems.append(f"'{seg.strip()[:40]}' in the Path line is not a node of {skill.name}")
-            return w
-        rest = m.group(2)
-        refs = [f"E{i}" for i in REF.findall(rest)]
-        answer = " ".join(re.sub(r"\[?\bE\d{1,4}\b(?:\s*:?\s*L\d{1,5})?\]?", " ", rest).strip(" `*_.,:;()[]").lower().split())
-        w.steps.append((m.group(1), answer, refs))
-    start = flow_start(tree)
-    if not w.steps or w.steps[0][0] != start:
-        w.problems.append(f"the Path must start at {start}, {example}")
-        return w
-    for i, (node, answer, refs) in enumerate(w.steps):
-        if node not in tree:
-            w.problems.append(f"{node} is not a node of {skill.name}")
-            return w
-        edges = tree[node]
-        if not edges:  # an end node: the walk stops here
-            if i != len(w.steps) - 1:
-                w.problems.append(f"{node} is an end node, but the Path goes on after it")
-                return w
-            w.end = node
+    w.steps, bad = _read_path(w.text)
+    if bad:
+        return stop(f"'{bad[:40]}' in the Path line is not a node of {skill.name}")
+    if not w.steps or w.steps[0][0] != tree.start:
+        return stop(f"the Path must start at {tree.start}, {example}")
+    for i, (name, answer, refs) in enumerate(w.steps):
+        after = w.steps[i + 1][0] if i + 1 < len(w.steps) else ""
+        node = tree.nodes.get(name)
+        if node is None:
+            return stop(f"{name} is not a node of {skill.name}")
+        if not node.edges:
+            if after:
+                return stop(f"{name} is an end node, but the Path goes on after it")
+            w.end = name
             break
-        if i == len(w.steps) - 1:
-            w.problems.append(f"the Path stops at {node}: follow it to an end node")
-            return w
-        taken = edges.get(answer) or next((t for a, t in edges.items() if answer.startswith(a)), "")
+        if not after:
+            return stop(f"the Path stops at {name}: follow it to an end node")
+        taken = node.edges.get(answer) or next((t for a, t in node.edges.items() if answer.startswith(a)), "")
         if not taken:
-            w.problems.append(f"at {node} the answer must be one of: {', '.join(edges)} (the Path says '{answer}')")
-            return w
-        nxt = w.steps[i + 1][0]
-        if nxt != taken:
-            w.problems.append(f"at {node}, '{answer}' leads to {taken}, not {nxt}")
-            return w
-        if store is not None and (pat := checks(skill.body)[0].get(node)) is not None and answer.split(" ")[0] in ("yes", "no"):
-            seen = next(((r.id, i, ln) for r in store.records.values() if r.intact()
-                         for i, ln in enumerate(r.text.splitlines(), 1) if pat.search(ln)), None)
-            if answer.startswith("yes") and seen is None:
-                w.problems.append(f"at {node} the answer is yes, but no line the tools returned shows it; search for it, "
-                                  "or answer from what the evidence does show")
-            elif answer.startswith("no") and seen is not None:
-                w.problems.append(f"at {node} the answer is no, but {seen[0]}:L{seen[1]} shows it: {seen[2][:200]}")
-        if answer.split(" ")[0] not in NO_EVIDENCE_ANSWERS and not set(refs) & cited:
-            w.problems.append(f"after {node} {answer}, name the record that shows it, e.g. [E2], and cite a line of "
+            return stop(f"at {name} the answer must be one of: {', '.join(node.edges)} (the Path says '{answer}')")
+        if after != taken:
+            return stop(f"at {name}, '{answer}' leads to {taken}, not {after}")
+        word = answer.split(" ")[0]
+        if node.check is not None and store is not None and word in ("yes", "no"):
+            shown = _shown(node.check, store)
+            if word == "yes" and not shown:
+                w.problems.append(f"at {name} the answer is yes, but no line the tools returned shows it; search for "
+                                  "it, or answer from what the evidence does show")
+            elif word == "no" and shown:
+                w.problems.append(f"at {name} the answer is no, but {shown}")
+        if word not in NO_EVIDENCE_ANSWERS and not set(refs) & cited:
+            w.problems.append(f"after {name} {answer}, name the record that shows it, e.g. [E2], and cite a line of "
                               "it in your Evidence")
-    if w.end and verdict and END_VERDICT[w.end[0]] != verdict:
-        w.problems.append(f"the Path ends at {w.end}, which is {END_VERDICT[w.end[0]]}, but the Verdict says "
-                          f"{verdict}: follow the tree, or correct the Path if a step was wrong")
+    reached = tree.nodes[w.end].verdict if w.end else ""
+    if reached and verdict and reached != verdict:
+        w.problems.append(f"the Path ends at {w.end}, which is {reached}, but the Verdict says {verdict}: follow the "
+                          "tree, or correct the Path if a step was wrong")
     return w
 
 

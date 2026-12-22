@@ -24,7 +24,7 @@ class Operator:
         return [n for n in self.levels if n]
 
     def problems(self) -> list[str]:
-        out = sk.lint(self.skills, set(self.tools), self.level_names()) + sk.respond_problems(self.skills, self.tools)
+        out = sk.lint(self.skills, self.tools, self.level_names())
         from .unattended import config_problems  # here, not at the top: unattended imports this module
         out += config_problems(self)
         if not self.core.strip():

@@ -10,7 +10,7 @@ from fletch import unattended as u
 from fletch.evidence import Store, numbered
 from fletch.model import Reply, ScriptedModel, call
 from fletch.review import merge_report, review
-from fletch.skills import checks
+from fletch.tree import parse
 
 from helpers import OperatorCase, report, tools
 
@@ -114,11 +114,11 @@ Next steps:
         self.assertTrue(any("at Q1 the answer is no, but E1:L3 shows it" in p for p in rev.walk.problems))
 
     def test_check_lines_are_linted(self):
-        self.assertEqual(checks("Q1  a?\n    yes -> M1    no -> B1\n    Check: (unclosed\n")[1][0][:30],
+        self.assertEqual(parse("Q1  a?\n    yes -> M1    no -> B1\n    Check: (unclosed\n").problems[0][:30],
                          "Q1 Check is not a valid patter")
-        self.assertIn("belongs under a question", checks("M1  bad\n    Check: x\n")[1][0])
+        self.assertIn("belongs under a question", parse("M1  bad\n    Check: x\n").problems[0])
         op = config.load(self.root)
-        self.assertEqual(set(checks(op.skills["fruitshell"].body)[0]), {"Q1", "Q3"})
+        self.assertEqual({n.name for n in op.skills["fruitshell"].tree.nodes.values() if n.check}, {"Q1", "Q3"})
 
     def test_the_second_opinion_judges_by_the_same_tree(self):
         verifier = ScriptedModel([Reply("Verdict: malicious")])

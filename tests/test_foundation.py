@@ -11,7 +11,7 @@ from fletch import config
 from fletch import unattended as u
 from fletch.provenance import KINDS, canon, find, tokens
 from fletch.scope import Scope, load_scope, protected, self_assets
-from fletch.skills import ROLES, respond_problems, responses
+from fletch.tree import ROLES
 from fletch.tools import ConfigError, links, load_tools, parse_tool
 
 DATA = Path(__file__).resolve().parents[1] / "fletch" / "data" / "operator"
@@ -163,11 +163,10 @@ class RespondLines(unittest.TestCase):
     def test_the_shipped_skills_prescribe_their_response_and_lint_clean(self):
         op = config.load(self.root)
         self.assertEqual(op.problems(), [])
-        plan, problems = responses(op.skills["reverse-shell-relay"].body)
-        self.assertEqual(problems, [])
-        self.assertEqual(plan["M1"], [("block_destination", {"host": "target", "address": "destination"}),
+        self.assertEqual(op.skills["reverse-shell-relay"].tree.nodes["M1"].respond,
+                                     [("block_destination", {"host": "target", "address": "destination"}),
                                       ("isolate_host", {"host": "target"})])
-        self.assertEqual(responses(op.skills["ssh-bruteforce"].body)[0]["M1"],
+        self.assertEqual(op.skills["ssh-bruteforce"].tree.nodes["M1"].respond,
                          [("block_source", {"host": "target", "address": "source"})])
         self.assertEqual(set(ROLES), {"target", "source", "destination", "account", "hash"})
 
@@ -181,7 +180,7 @@ class RespondLines(unittest.TestCase):
             text = text.replace(line + "\n", "", 1).replace("\nB1  ", f"\n{line}\nB1  ", 1)
         p.write_text(text)
         op = config.load(self.root)
-        return "\n".join(respond_problems(op.skills, op.tools))
+        return "\n".join(op.problems())
 
     def test_a_respond_line_that_cannot_be_carried_out_is_refused(self):
         cases = {
@@ -209,7 +208,7 @@ class RespondLines(unittest.TestCase):
                               'host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\\\-]+", scope = true }\n\n# The undos', 1)
         (self.root / "tools.toml").write_text(tools)
         op = config.load(self.root)
-        got = "\n".join(respond_problems(op.skills, op.tools))
+        got = "\n".join(op.problems())
         self.assertIn("M1 Respond isolate_host: needs undo and verify", got)
         self.assertIn("argument 'host' needs a kind", got)
 

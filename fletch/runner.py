@@ -24,7 +24,7 @@ from .policy import Quiver
 from .pursuit import PROBLEM_TOOL
 from .review import (Review, agreement, confidence, gaps_note, merge_report, report_names, review, second_opinion)
 from .scope import ScopeViolation
-from .skills import Skill, flow, render, tree_text
+from .skills import Skill, render
 from .tools import Registry, ToolError
 
 MAX_CALLS_PER_TURN = 4
@@ -158,7 +158,7 @@ class Runner:
             return []
         found = []
         for s in self.drawable(run):
-            if not flow(s.body):
+            if not s.tree:
                 continue
             lines = [(f"{r.id}:L{n}", line) for r in run.evidence.records.values() if r.intact()
                      for n, line in enumerate(r.text.splitlines(), 1) if s.matches(line)]
@@ -456,8 +456,7 @@ class Runner:
             run.second_reply = "not taken: the Path does not walk the skill's tree to the verdict"
         elif self.verifier is not None and run.verdict and run.evidence.records and not run.scope_violations:
             try:
-                run.second_verdict, run.second_reply = second_opinion(self.verifier, task, run.evidence,
-                                                                      tree_text(last.body))
+                run.second_verdict, run.second_reply = second_opinion(self.verifier, task, run.evidence, last.tree.text)
                 run.agreement = agreement(run.verdict, run.second_verdict)
             except ModelError as exc:
                 run.second_reply = f"second opinion failed: {exc}"

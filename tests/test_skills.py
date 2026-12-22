@@ -3,7 +3,8 @@ from pathlib import Path
 
 from fletch import config
 from fletch.policy import PolicyError, build_quiver
-from fletch.skills import SkillError, flow_problems, lint, load, parse, render
+from fletch.tree import parse as parse_tree
+from fletch.skills import SkillError, lint, load, parse, render
 
 from helpers import OperatorCase
 
@@ -59,8 +60,8 @@ class Parse(unittest.TestCase):
 
     def test_flow_branches(self):
         body = "Q1  q?\n    yes -> M1    no -> B2\nM1  malicious\nB1  benign"
-        self.assertEqual(flow_problems(body), ["branch to missing node B2", "node B1 is never reached from any question"])
-        self.assertEqual(flow_problems("no flow here -> Q9"), [])
+        self.assertEqual(parse_tree(body).lint(), ["branch to missing node B2", "node B1 is never reached from any question"])
+        self.assertEqual(parse_tree("no flow here -> Q9").lint(), [])
 
 
 class Lint(unittest.TestCase):
@@ -70,7 +71,7 @@ class Lint(unittest.TestCase):
                           "min_temperament: extreme"), Path("a")),
             "b": parse(fm("name: b", "description: d"), Path("b")),
         }
-        problems = "\n".join(lint(sk, {"read_log"}, ["low", "high"]))
+        problems = "\n".join(lint(sk, {"read_log": None}, ["low", "high"]))
         for expected in ("unknown tool 'nope'", "unknown min_temperament", "shorter than",
                          "skills/b: a procedure needs triggers"):
             self.assertIn(expected, problems)

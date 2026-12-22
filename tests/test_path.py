@@ -4,7 +4,8 @@ import unittest
 from pathlib import Path
 
 from fletch.review import Review, Walk, check_path, confidence
-from fletch.skills import flow, flow_problems, flow_start, load, render
+from fletch.skills import load, render
+from fletch.tree import parse
 
 from fletch.model import call
 
@@ -23,22 +24,23 @@ def walk(path_line, verdict="suspicious", skill=SSH, cited=("E1", "E2")):
 class Tree(unittest.TestCase):
     def test_every_shipped_tree_parses_and_lints_clean(self):
         for s in SKILLS.values():
-            self.assertEqual(flow_problems(s.body), [], s.name)
-        self.assertEqual(flow(SSH.body)["Q2"], {"yes": "M1", "no": "S1", "missing": "S1"})
-        self.assertEqual(flow_start(flow(SSH.body)), "Q1")
+            self.assertEqual(s.tree.lint(), [], s.name)
+        self.assertEqual(SSH.tree.nodes["Q2"].edges, {"yes": "M1", "no": "S1", "missing": "S1"})
+        self.assertEqual(SSH.tree.start, "Q1")
 
     def test_step_nodes_with_their_own_answers_are_part_of_the_tree(self):
-        tree = flow(SKILLS["deception"].body)
-        self.assertEqual(tree["W1"], {"canary seen": "M1", "touches only": "S2", "nothing yet": "S3"})
-        self.assertEqual(tree["Q2"]["yes"], "D1")
+        tree = SKILLS["deception"].tree
+        self.assertIn("W1  ", tree.text)  # the second model sees every step, not only the questions
+        self.assertEqual(tree.nodes["W1"].edges, {"canary seen": "M1", "touches only": "S2", "nothing yet": "S3"})
+        self.assertEqual(tree.nodes["Q2"].edges["yes"], "D1")
 
     def test_a_skill_without_questions_has_no_tree(self):
-        self.assertEqual(flow(SKILLS["ir-malware-host"].body), {})
-        self.assertEqual(flow(SKILLS["triage"].body), {})
+        self.assertFalse(SKILLS["ir-malware-host"].tree)
+        self.assertFalse(SKILLS["triage"].tree)
 
     def test_lint_finds_trees_that_cannot_be_walked(self):
         body = "Q1  q?\n    yes -> D1\nD1  do it\nM1  malicious\nB1  benign"
-        problems = flow_problems(body)
+        problems = parse(body).lint()
         self.assertIn("question Q1 needs both a yes and a no branch", problems)
         self.assertIn("step D1 has no branch to follow", problems)
         self.assertIn("node M1 is never reached from any question", problems)
