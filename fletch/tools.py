@@ -21,7 +21,7 @@ from .scope import Scope, ScopeViolation
 PYTHON = frozenset({"python", "python3", "py"})  # always run as the interpreter running Fletch (sys.executable)
 BUILTIN = frozenset({"tail", "head", "grep", "cat", "wc", "dig", "sort", "uniq"})  # read-only utilities
 PLACEHOLDER = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
-MAX_OUTPUT = 4_000_000  # bytes read from a tool before it is stopped
+MAX_OUTPUT = 4_000_000  # bytes of a tool's output that are kept
 DEFAULT_TIMEOUT = 60.0
 
 
@@ -244,7 +244,7 @@ def links(tools: dict[str, Tool]) -> list[str]:
 
 
 def run_command(argv: list[str], *, cwd: Path, env: dict, timeout: float) -> tuple[str, bool]:
-    """Returns (output, ok). The whole process group is stopped on timeout or oversize output."""
+    """Returns (output, ok). The whole process group is stopped on timeout; output past MAX_OUTPUT is cut."""
     try:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, start_new_session=True)
@@ -299,11 +299,6 @@ class Registry:
     decide: Decider | None = None
 
     scope: Scope | None = None  # None: every scope-checked argument is refused (fail-closed)
-
-    def scoped(self) -> dict[str, list[str]]:
-        """Tool name -> its scope-checked arguments."""
-        return {n: [a for a, s in t.args.items() if s.get("scope")] for n, t in self.tools.items()
-                if any(s.get("scope") for s in t.args.values())}
 
     def check_scope(self, tool: Tool, args: dict) -> None:
         for a, spec in tool.args.items():

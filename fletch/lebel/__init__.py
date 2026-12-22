@@ -10,4 +10,3 @@ from __future__ import annotations
 
 __version__ = "0.3.0"
 TELEMETRY_SCHEMA = 1   # bump only on a breaking change to event fields; consumers check `v`
-PROFILE_SCHEMA = 2     # profiles without `schema` are read as 1 (HTTP only)

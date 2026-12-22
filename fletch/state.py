@@ -12,7 +12,6 @@ import uuid
 from pathlib import Path
 
 from .audit import Audit
-from .lebel.hive import pid_alive  # Windows-safe: os.kill(pid, 0) would end the process there
 
 
 def iso(t: float) -> str:
@@ -67,6 +66,7 @@ class Lock:
             return False  # gone already: the next try creates it
         if not text.isdigit():
             return age > 5  # being written right now, or left half-written by a crash long ago
+        from .lebel.hive import pid_alive  # here: it brings asyncio along. os.kill(pid, 0) would kill on Windows
         return not pid_alive(int(text))
 
     def release(self) -> None:

@@ -185,10 +185,6 @@ class Runtime:
         self.scuttled, self.scuttle_reason = False, ""
 
 
-async def _read(coro, timeout: float):
-    return await asyncio.wait_for(coro, timeout)
-
-
 class Conn:
     """One client connection: its id, byte counts, timing, TCP traits, and fields for its first line."""
 

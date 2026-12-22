@@ -149,8 +149,9 @@ host = { type = "string", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "ho
 # --- Lebel: decoy services you own (http, tcp, ssh) that report every touch and autoscuttle if fingerprinted. ----
 # Profiles live in lebel/ (one *.toml per decoy, plus hive.toml: at most 4 decoys, scuttle and capture defaults).
 # `fletch lebel new --list` shows templates (redis, ftp, ssh, kube-api ...). One process, one event loop, standard
-# library only. Deployed decoys tag lines with the framework indicators in intel/ as they are written. Every touch is a line in sample_logs/lebel.jsonl, which read_log, search_logs, reports and the
-# framework fingerprinting read. A hive with lint errors (a private key, a live-looking credential) is refused.
+# library only. Deployed decoys tag lines with the framework indicators in intel/ as they are written. Every touch is a
+# line in sample_logs/lebel.jsonl, which read_log, search_logs, reports and the framework fingerprinting read. A hive
+# with lint errors (a private key, a live-looking credential) is refused.
 
 [[tool]]
 name = "lebel_lint"
