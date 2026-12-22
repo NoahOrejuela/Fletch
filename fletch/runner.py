@@ -44,7 +44,8 @@ HANDOFF = {"type": "function", "function": {
         "summary": {"type": "string", "description": "what this stage established, in one or two sentences"},
         "next_skill": {"type": "string", "description": "a skill name from the list"},
         "cite": {"type": "string", "description": "the line that calls for that skill, e.g. E2:L5"},
-        "evidence": {"type": "array", "description": f"more lines to carry forward by number, up to {MAX_EVIDENCE}",
+        "evidence": {"type": "array", "description": "every other line that bears on the verdict, by number, up to "
+                                                      f"{MAX_EVIDENCE}: the next stage sees only the lines carried to it",
                      "items": {"type": "string", "description": "a line by its number, e.g. E2:L5"}}}}}}
 HISTORY = {"type": "function", "function": {
     "name": "case_history",
