@@ -316,7 +316,7 @@ def confidence(r: Review, agreed: str, review_below: str) -> tuple[str, bool]:
     A skill with no tree never reaches high: two models can agree on a wrong reading, and without a tree there is
     nothing but models behind the verdict (a benign twin reached high that way). A Path that does not walk the tree
     to the verdict caps the finding at medium and sends it to a human: the verdict is then the model's, not the
-    skill's. Never lowered toward benign: a disagreement goes to a human."""
+    skill's. Never lowered toward benign: a disagreement goes to a human, and so does every unknown."""
     path_fine = not r.walk.checked or r.walk.ok
     if r.verified and agreed == "agree" and r.walk.checked and r.walk.ok and not r.walk.missing:
         level = "high"
@@ -325,4 +325,4 @@ def confidence(r: Review, agreed: str, review_below: str) -> tuple[str, bool]:
     else:
         level = "low"
     return level, (CONFIDENCE.index(level) < CONFIDENCE.index(review_below) or agreed == "disagree"
-                   or not path_fine)
+                   or not path_fine or r.verdict == "unknown")

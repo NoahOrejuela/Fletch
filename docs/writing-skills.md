@@ -26,6 +26,17 @@ anything with punctuation. Anything else is refused. `name` and `description` fo
 so the folder stays readable elsewhere. A skill never defines tools; it names operator tools, and the temperament
 still decides whether they exist.
 
+## End nodes
+
+`M`, `S`, `B` and `U` nodes end the walk as malicious, suspicious, benign or unknown, and begin with that word. Benign
+needs a reason found in the evidence, such as an inventory line. A skill that finds none of its own signs has only
+ruled itself out, so that branch ends in `unknown`:
+
+```
+B1  benign: a scheduled, signed, inventoried backup job. Say which inventory line confirms it.
+U2  unknown: not this family, which clears nothing. Say what the evidence leaves unexplained.
+```
+
 ## Checks on a question
 
 A question can say what its yes looks like in the evidence, as a pattern:

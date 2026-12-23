@@ -177,7 +177,7 @@ class RespondLines(unittest.TestCase):
         end = text.index("\n", start)
         text = text[:start] + line + text[end:]
         if node != "M1":  # move the line under another end node
-            text = text.replace(line + "\n", "", 1).replace("\nB1  ", f"\n{line}\nB1  ", 1)
+            text = text.replace(line + "\n", "", 1).replace("\nU2  ", f"\n{line}\nU2  ", 1)
         p.write_text(text)
         op = config.load(self.root)
         return "\n".join(op.problems())
@@ -198,7 +198,7 @@ class RespondLines(unittest.TestCase):
                 self.assertIn(e, got, line)
 
     def test_only_malicious_end_nodes_respond(self):
-        got = self.lint_with("    Respond: isolate_host(host=target)", node="B1")
+        got = self.lint_with("    Respond: isolate_host(host=target)", node="U1")
         self.assertIn("only malicious end nodes (M) prescribe a response", got)
 
     def test_a_respond_tool_needs_undo_verify_and_typed_arguments(self):

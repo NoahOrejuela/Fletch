@@ -72,6 +72,10 @@ class Tree:
         for n in self.nodes.values():
             if n.name[0] == "Q" and not {"yes", "no"} <= set(n.edges):
                 out.append(f"question {n.name} needs both a yes and a no branch")
+            elif n.verdict and not n.text[len(n.name):].strip().lower().startswith(n.verdict):
+                # "B1  no sign of this family" cleared a real attack: a skill that rules itself out has cleared nothing
+                out.append(f"end node {n.name} must begin with its verdict, '{n.verdict}:'" + (
+                    ", and say what explains the activity; 'not this family' is unknown (U)" if n.name[0] == "B" else ""))
             elif not n.verdict and n.name[0] != "Q" and not n.edges:
                 out.append(f"step {n.name} has no branch to follow")
         return out + [f"node {n} is never reached from any question" for n in self.nodes
