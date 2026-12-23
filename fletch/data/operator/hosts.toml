@@ -1,0 +1,13 @@
+# Machines the host tools (host_events, host_processes, stop_process ...) may reach besides the one Fletch runs on.
+# A host that is not listed is never contacted, whatever an alert or a model calls it. It must also be in scope.toml.
+# The first entry whose name fits is used; * and ? work as in scope.toml.
+#
+# [[host]]
+# name = "srv*"
+# via = "ssh"          # Linux and macOS. Needs your key set up, the host key known, and python3 on the other side
+# user = "fletch"      # optional
+# sudo = true          # run as root through `sudo -n`; without it much cannot be read and nothing can be changed
+#
+# [[host]]
+# name = "wks*"
+# via = "winrm"        # Windows, from a Windows machine, as the account Fletch runs as

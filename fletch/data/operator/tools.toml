@@ -49,7 +49,8 @@ command = ["python", "scripts/respond.py", "triage", "{host}"]
 [tool.args]
 host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
 
-# Example response tools. scripts/respond.py only prints what it would do: replace it with your own tooling.
+# Example response tools. scripts/respond.py only prints what it would do: replace it with scripts/host.py (below) or
+# your own tooling.
 # A change a pursuit may run says how to reverse it (undo: another tool, given the arguments the two share) and how
 # to check it took effect (verify: a read tool and the pattern its output must show). `kind` on an argument says
 # what its value is (ip, cidr, host, domain, account, hash, port), so code can trace it back to the evidence.
@@ -59,7 +60,7 @@ name = "block_destination"
 description = "Block outbound traffic from a host to an address at the firewall."
 risk = "change"
 command = ["python", "scripts/respond.py", "block", "{host}", "{address}"]
-timeout = 30
+timeout = 60
 undo = "unblock_destination"
 settle_seconds = 5
 verify = { tool = "check_blocked", args = { host = "{host}", address = "{address}", direction = "out" }, expect = "state: blocked" }
@@ -72,7 +73,7 @@ name = "block_source"
 description = "Block inbound traffic to a host from an address at the firewall."
 risk = "change"
 command = ["python", "scripts/respond.py", "block-in", "{host}", "{address}"]
-timeout = 30
+timeout = 60
 undo = "unblock_source"
 settle_seconds = 5
 verify = { tool = "check_blocked", args = { host = "{host}", address = "{address}", direction = "in" }, expect = "state: blocked" }
@@ -86,7 +87,7 @@ description = "Isolate a host from the network through the EDR, leaving the mana
 risk = "probe"
 command = ["python", "scripts/respond.py", "isolate", "{host}"]
 notice_seconds = 120  # unattended: announced two minutes before it runs; `fletch case hold ID` stops it
-timeout = 30
+timeout = 60
 disruptive = true     # cuts the host off: a pursuit runs it only after evidence is preserved
 undo = "release_host"
 settle_seconds = 10
@@ -102,7 +103,7 @@ name = "unblock_destination"
 description = "Remove a block_destination rule."
 risk = "change"
 command = ["python", "scripts/respond.py", "unblock", "{host}", "{address}"]
-timeout = 30
+timeout = 60
 [tool.args]
 host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
 address = { type = "string", description = "IPv4 address", pattern = "(?:\\d{1,3}\\.){3}\\d{1,3}", kind = "ip" }
@@ -112,7 +113,7 @@ name = "unblock_source"
 description = "Remove a block_source rule."
 risk = "change"
 command = ["python", "scripts/respond.py", "unblock-in", "{host}", "{address}"]
-timeout = 30
+timeout = 60
 [tool.args]
 host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
 address = { type = "string", description = "IPv4 address", pattern = "(?:\\d{1,3}\\.){3}\\d{1,3}", kind = "ip" }
@@ -122,7 +123,7 @@ name = "release_host"
 description = "Reconnect a host that isolate_host cut off."
 risk = "probe"
 command = ["python", "scripts/respond.py", "release", "{host}"]
-timeout = 30
+timeout = 60
 [tool.args]
 host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
 
@@ -131,7 +132,7 @@ name = "check_blocked"
 description = "Whether a firewall rule blocks traffic between a host and an address (out or in)."
 risk = "read"
 command = ["python", "scripts/respond.py", "check-blocked", "{host}", "{address}", "{direction}"]
-timeout = 30
+timeout = 60
 [tool.args]
 host = { type = "string", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
 address = { type = "string", pattern = "(?:\\d{1,3}\\.){3}\\d{1,3}", kind = "ip" }
@@ -142,9 +143,239 @@ name = "check_isolated"
 description = "Whether a host is isolated from the network."
 risk = "read"
 command = ["python", "scripts/respond.py", "check-isolated", "{host}"]
-timeout = 30
+timeout = 60
 [tool.args]
 host = { type = "string", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+
+# --- Real hosts: evidence and response on Windows, Linux and macOS ------------------------------------------------
+# scripts/host.py runs windows.ps1 or posix.py, which use only what ships with the system. The host is the machine
+# Fletch runs on, or one listed in hosts.toml (ssh or WinRM); any other name is never contacted. Run Fletch elevated or
+# with sudo: most evidence and every change needs it. A source that is missing or unreadable is said so.
+# Offered to the skills that list them (ir-malware-host does), not in every stage: with base = true a 9B model went
+# looking at hosts it could not reach instead of handing off to the skill whose decision tree fits.
+#
+# These act for real. The stand-ins above do not: to make collect_triage, block_destination, block_source, their undos
+# and check_blocked real as well, change "scripts/respond.py" to "scripts/host.py" in those six entries. Leave
+# isolate_host, release_host and check_isolated for your EDR: host.py does not isolate.
+
+[[tool]]
+name = "host_events"
+description = "Search a host's own logs by kind of activity, optionally only entries containing a text (user, address, file, command). Says which logs were readable, missing or empty. Not every system has every kind."
+risk = "read"
+timeout = 180
+command = ["python", "scripts/host.py", "events", "{host}", "{kind}", "{hours}", "{text}", "{limit}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+kind = { type = "string", description = "logon, failed_logon, privilege, account_change, service, task, process, network, dns, file, registry, process_access, powershell, wmi, antivirus, rdp, log_cleared", pattern = "logon|failed_logon|privilege|account_change|service|task|process|network|dns|file|registry|process_access|powershell|wmi|antivirus|rdp|log_cleared" }
+hours = { type = "integer", description = "how far back", default = 24, max = 720 }
+text = { type = "string", description = "text it must contain, or any", pattern = '[^"\r\n]{1,200}', default = "any" }
+limit = { type = "integer", description = "max entries per log", default = 40, max = 300 }
+
+[[tool]]
+name = "host_processes"
+description = "Running processes on a host: path, command line, parent, user, start time."
+risk = "read"
+timeout = 180
+command = ["python", "scripts/host.py", "processes", "{host}", "{text}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+text = { type = "string", description = "name, path, command text or process id to match, or any", pattern = '[^"\r\n]{1,200}', default = "any" }
+
+[[tool]]
+name = "host_connections"
+description = "Open TCP connections and listeners on a host right now, with the program behind each."
+risk = "read"
+timeout = 180
+command = ["python", "scripts/host.py", "connections", "{host}", "{text}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+text = { type = "string", description = "address, port, program or name to match, or any", pattern = '[^"\r\n]{1,200}', default = "any" }
+
+[[tool]]
+name = "audit_connections"
+description = "Watch a host's connections for some seconds, then mark what stands out as FINDING: shells talking to the internet, repeated new connections, programs deleted from disk or run from odd folders, listeners open to all."
+risk = "read"
+timeout = 180
+command = ["python", "scripts/host.py", "audit-connections", "{host}", "{seconds}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+seconds = { type = "integer", description = "how long to watch", default = 20, min = 5, max = 90 }
+
+[[tool]]
+name = "host_persistence"
+description = "What starts by itself on a host: services, scheduled jobs, run keys, launch agents, start-up files and hooks."
+risk = "read"
+timeout = 180
+command = ["python", "scripts/host.py", "persistence", "{host}", "{text}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+text = { type = "string", description = "text to match, or any", pattern = '[^"\r\n]{1,200}', default = "any" }
+
+[[tool]]
+name = "host_file"
+description = "One file on a host: SHA256, signer or package, owner, times. For a folder, its newest entries."
+risk = "read"
+timeout = 180
+command = ["python", "scripts/host.py", "file", "{host}", "{path}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+path = { type = "string", description = "full path on that host, e.g. C:\\Users\\ann\\x.exe or /home/ann/x", pattern = '(?:[A-Za-z]:\\|/)[^:*?"<>|\r\n]{1,250}' }
+
+[[tool]]
+name = "host_iam"
+description = "Who may do what on a host: accounts, administrators, sudo rules, SSH keys, logged-on users. Weak spots are marked FINDING."
+risk = "read"
+timeout = 180
+command = ["python", "scripts/host.py", "iam", "{host}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+
+[[tool]]
+name = "host_protection"
+description = "Whether antivirus, firewall, logging and security agents are on at a host, and what they exclude or found."
+risk = "read"
+timeout = 180
+command = ["python", "scripts/host.py", "protection", "{host}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+
+# IAM beyond one host. Offered only to skills that list them. iam_directory asks the Active Directory domain that a
+# Windows host belongs to. iam_aws needs the aws command line tool; "default" is the profile, and the SecurityAudit
+# policy is enough for it. The names in env are passed through; their values never reach the model.
+
+[[tool]]
+name = "iam_directory"
+description = "Weak spots in the Active Directory domain of a Windows host: Kerberoastable accounts, accounts without pre-authentication or password, delegation, stale and privileged accounts."
+risk = "read"
+timeout = 120
+command = ["python", "scripts/host.py", "directory", "{host}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+
+[[tool]]
+name = "iam_aws"
+description = "Weak spots in the AWS account: users without MFA, old or unused access keys, root use, who is administrator, roles anyone may assume, password policy."
+risk = "read"
+timeout = 180
+env = ["HOME", "USERPROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"]
+command = ["python", "scripts/cloud_iam.py", "aws", "default"]
+
+# Responses. Offered only to skills that list them, for example in skills/ir-malware-host/SKILL.md:
+#   tools: [host_events, ..., block_destination, isolate_host, stop_process, quarantine_file, disable_service]
+# At the "high" temperament they then run without asking. The scripts refuse what the system or its security needs, the
+# account Fletch runs as, the last administrator, and anything already in the state asked for (its undo would be wrong).
+
+[[tool]]
+name = "stop_process"
+description = "Stop one process on a host. Cannot be undone. Give the id and name exactly as host_processes shows them."
+risk = "change"
+timeout = 60
+command = ["python", "scripts/host.py", "stop-process", "{host}", "{pid}", "{name}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+pid = { type = "integer", description = "process id", min = 3, max = 4294967295 }
+name = { type = "string", description = "file name of its program, e.g. updater.exe", pattern = "[A-Za-z0-9_.()+ \\-]{1,100}" }
+
+[[tool]]
+name = "quarantine_file"
+description = "Move one file on a host into a folder only administrators can open. Nothing is deleted."
+risk = "change"
+timeout = 90
+undo = "restore_file"
+verify = { tool = "check_contained", args = { host = "{host}", what = "file", item = "{path}" }, expect = "state: contained" }
+command = ["python", "scripts/host.py", "quarantine", "{host}", "{path}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+path = { type = "string", description = "full path on that host, e.g. C:\\Users\\ann\\x.exe or /home/ann/x", pattern = '(?:[A-Za-z]:\\|/)[^:*?"<>|\r\n]{1,250}' }
+
+[[tool]]
+name = "restore_file"
+description = "Put a file moved by quarantine_file back, after checking its hash."
+risk = "change"
+timeout = 90
+command = ["python", "scripts/host.py", "restore", "{host}", "{path}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+path = { type = "string", description = "full path on that host, e.g. C:\\Users\\ann\\x.exe or /home/ann/x", pattern = '(?:[A-Za-z]:\\|/)[^:*?"<>|\r\n]{1,250}' }
+
+[[tool]]
+name = "disable_task"
+description = "Disable a scheduled task on a Windows host."
+risk = "change"
+timeout = 90
+undo = "enable_task"
+verify = { tool = "check_contained", args = { host = "{host}", what = "task", item = "{task}" }, expect = "state: contained" }
+command = ["python", "scripts/host.py", "disable-task", "{host}", "{task}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+task = { type = "string", description = "full task name, e.g. \\Updater or \\Vendor\\Updater", pattern = '\\[^"\r\n*?]{1,200}' }
+
+[[tool]]
+name = "enable_task"
+description = "Enable a task that disable_task disabled."
+risk = "change"
+timeout = 90
+command = ["python", "scripts/host.py", "enable-task", "{host}", "{task}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+task = { type = "string", description = "full task name, e.g. \\Updater or \\Vendor\\Updater", pattern = '\\[^"\r\n*?]{1,200}' }
+
+[[tool]]
+name = "disable_service"
+description = "Stop and disable a service on a host (Windows service, systemd unit or launch daemon)."
+risk = "change"
+timeout = 90
+undo = "enable_service"
+verify = { tool = "check_contained", args = { host = "{host}", what = "service", item = "{service}" }, expect = "state: contained" }
+command = ["python", "scripts/host.py", "disable-service", "{host}", "{service}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+service = { type = "string", description = "service name, not its display name", pattern = "[A-Za-z0-9_.@$ \\-]{1,80}" }
+
+[[tool]]
+name = "enable_service"
+description = "Put a service back as it was before disable_service."
+risk = "change"
+timeout = 90
+command = ["python", "scripts/host.py", "enable-service", "{host}", "{service}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+service = { type = "string", description = "service name, not its display name", pattern = "[A-Za-z0-9_.@$ \\-]{1,80}" }
+
+[[tool]]
+name = "disable_account"
+description = "Disable a local account on a host: no new logins. Its running programs are listed, not stopped."
+risk = "change"
+timeout = 90
+undo = "enable_account"
+disruptive = true
+notice_seconds = 120  # unattended: announced two minutes before it runs; `fletch case hold ID` stops it
+verify = { tool = "check_contained", args = { host = "{host}", what = "account", item = "{account}" }, expect = "state: contained" }
+command = ["python", "scripts/host.py", "disable-account", "{host}", "{account}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+account = { type = "string", description = "local account name", pattern = "[A-Za-z0-9_.$ \\-]{1,64}", kind = "account" }
+
+[[tool]]
+name = "enable_account"
+description = "Put an account back as it was before disable_account."
+risk = "change"
+timeout = 90
+command = ["python", "scripts/host.py", "enable-account", "{host}", "{account}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+account = { type = "string", description = "local account name", pattern = "[A-Za-z0-9_.$ \\-]{1,64}", kind = "account" }
+
+[[tool]]
+name = "check_contained"
+description = "Whether a file, scheduled task, service or account on a host is still contained."
+risk = "read"
+timeout = 60
+command = ["python", "scripts/host.py", "check", "{host}", "{what}", "{item}"]
+[tool.args]
+host = { type = "string", description = "internal host name", pattern = "[A-Za-z0-9.\\-]+", scope = true, kind = "host" }
+what = { type = "string", pattern = "file|task|service|account" }
+item = { type = "string", description = "the path, task, service or account name", pattern = '[^"\r\n]{1,260}' }
 
 # --- Lebel: decoy services you own (http, tcp, ssh) that report every touch and autoscuttle if fingerprinted. ----
 # Profiles live in lebel/ (one *.toml per decoy, plus hive.toml: at most 4 decoys, scuttle and capture defaults).

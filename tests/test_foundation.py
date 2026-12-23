@@ -4,7 +4,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from fletch import config
@@ -88,6 +91,22 @@ class Protection(unittest.TestCase):
     def test_loopback_and_link_local_are_always_protected(self):
         for v in ("127.0.0.1", "::1", "169.254.1.1", "fe80::1", "0.0.0.0", "::ffff:127.0.0.1"):
             self.assertTrue(Scope((), ()).protects(v), v)
+
+    def test_a_name_that_dns_does_not_answer_for_costs_seconds_not_minutes(self):
+        """A Mac's own NAME.local took 35 s and more to fail, at the start of every pursuit."""
+        answered = threading.Event()
+
+        def slow(*a, **k):
+            answered.wait(10)
+            raise OSError("no such name")
+        with mock.patch("fletch.scope.OWN_NAME_SECONDS", 0.2), mock.patch("socket.getfqdn", slow), \
+                mock.patch("socket.gethostname", return_value="Box.local"), mock.patch("socket.getaddrinfo", slow):
+            began = time.monotonic()
+            own = self_assets({})
+            took = time.monotonic() - began
+            answered.set()  # let the thread that is still waiting go
+        self.assertLess(took, 3)
+        self.assertLessEqual({"box", "box.local"}, own)
 
     def test_fletch_protects_what_it_depends_on(self):
         own = self_assets({"FLETCH_BASE_URL": "http://model.corp.example:8080/v1"}, extra=["10.9.9.9"])

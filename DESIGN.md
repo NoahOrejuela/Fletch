@@ -343,7 +343,8 @@ is shown. Everything else, what may happen, in what order, whether it worked, is
   (call the tool once, or report a problem), and the real time and change budget left, with no boosters and no
   verification ritual; order, retries and checks live in code; and every unattended run has a `report_problem` tool,
   so a missing file or a failing tool reaches a person instead of being worked around.
-- **Not adopted:** account actions (disable, reset) as pursuit actions; they stay recommendations. A pursuit that
+- **Not adopted:** account actions (disable, reset) as pursuit actions; they stay recommendations. (Since 0.16 there is a
+  `disable_account` tool, but no starter skill lists or prescribes it.) A pursuit that
   writes its own tools or asks for new ones; the vetted catalog for confident suspicious verdicts comes later.
 
 ## Less writing, more checking (0.14)
@@ -452,6 +453,7 @@ a change that may have happened is treated as if it did.
 | 0.14 | Lines cited by number, `record_evidence`, section repairs, `read_first`, `Check:` patterns on questions, tree-aware second opinion skipped when the path fails, `case_history`, speed in `run_end`. |
 | 0.13 | Pursuit: the gate, scope, preserve, contain, verify, the eleven-step action pipeline, a second-key model, caps and drift, rechecks for returned activity; the case journal with crash recovery, `case release` and `show --plan`; rule actions journaled; `case rehearse`; `report_problem` in unattended runs; attach a second alert to an open case; doctor reminders. |
 | next | Escalation and a vetted tool catalog for confident suspicious verdicts. |
-| 0.15.1 (this) | From running on a range: the second key sees the log lines found for the value it judges; "not this family" is unknown, not benign, with lint to keep it so; every unknown goes to a person. |
+| 0.16 (this) | Tools for real hosts: evidence and undoable responses on Windows, Linux and macOS under one set of names, IAM checks (host, Active Directory, AWS), a watched connection audit, `hosts.toml`; tested on real runners. A pursuit no longer waits on DNS for its own name. |
+| 0.15.1 | From running on a range: the second key sees the log lines found for the value it judges; "not this family" is unknown, not benign, with lint to keep it so; every unknown goes to a person. |
 | 0.15 | Less harness: one way to cite, one tree parser, `record_evidence`, `fallback`, `uses` and method skills, and the pursue options `order` and `second_key` removed; `rules.py`, `state.py`, `notify.py` and `tree.py` split out; pursuit pauses in one place; resume looks again; silent failures fixed (tests/test_robustness.py). |
 | later | Model tier per stage (a small model for triage, a larger one for procedures); resume a run from its last handoff; fenced-JSON text tool protocol; `doctor`. |

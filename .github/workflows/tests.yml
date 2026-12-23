@@ -2,6 +2,9 @@ name: tests
 on: [push, pull_request]
 permissions:
   contents: read
+concurrency:   # a newer push replaces the run of an older one
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   test:
     runs-on: ${{ matrix.os }}
@@ -18,3 +21,23 @@ jobs:
       - run: python -W error::ResourceWarning -m unittest discover -s tests -v
       - run: python -m fletch --operator fletch/data/operator skills --lint
       - run: python -m fletch --operator fletch/data/operator tools
+
+  # What the host tools do to a real machine: create things, contain them, check from outside, undo. Runners are thrown away.
+  host-tools:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - if: runner.os == 'Windows'
+        run: python -u tests/live_host_tools.py
+        env:
+          FLETCH_LIVE: "1"
+      - if: runner.os != 'Windows'
+        run: sudo env "PATH=$PATH" FLETCH_LIVE=1 "$(command -v python)" -u tests/live_host_tools.py

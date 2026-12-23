@@ -1,5 +1,11 @@
 # Upgrading
 
+## To 0.16
+
+Nothing has to change. To get the [host tools](host-tools.md) in an operator folder made earlier, copy `hosts.toml`,
+`scripts/host.py`, `scripts/posix.py`, `scripts/windows.ps1` and `scripts/cloud_iam.py` from `fletch/data/operator`, and
+the "Real hosts", "IAM" and "Responses" parts of `tools.toml`.
+
 ## To 0.15.1
 
 An end node must begin with its verdict (`B1  benign: ...`), and "not this family" is `unknown`, not benign. The
