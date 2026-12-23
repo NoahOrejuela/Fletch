@@ -45,6 +45,20 @@ class Tree(unittest.TestCase):
         self.assertIn("step D1 has no branch to follow", problems)
         self.assertIn("node M1 is never reached from any question", problems)
 
+    def test_a_benign_end_node_must_say_what_explains_the_activity(self):
+        """fruitshell's "B1  no sign of this family" cleared a recorded Empire attack."""
+        body = "Q1  q?\n    yes -> M1    no -> B1\nM1  malicious: x\nB1  no sign of this family."
+        [problem] = parse(body).lint()
+        self.assertIn("'not this family' is unknown", problem)
+        self.assertEqual(parse(body.replace("B1  no sign of", "B1  benign: a listed")).lint(), [])
+
+    def test_no_shipped_skill_answers_every_question_no_and_calls_it_benign(self):
+        for name in ("fruitshell", "reverse-shell-relay", "ransomware-llm", "ssh-bruteforce"):
+            tree, node = SKILLS[name].tree, SKILLS[name].tree.start
+            while node[0] == "Q":
+                node = tree.nodes[node].edges["no"]
+            self.assertEqual(tree.nodes[node].verdict, "unknown", name)
+
     def test_the_path_instruction_goes_only_to_skills_with_a_tree(self):
         self.assertIn("Path: Q1 yes [E2]", render(SSH))
         self.assertNotIn("Path:", render(SKILLS["ir-malware-host"]))
@@ -80,7 +94,7 @@ class Walking(unittest.TestCase):
     def test_a_positive_answer_needs_a_cited_record(self):
         self.assertIn("after Q1 yes, name the record", walk("Path: Q1 yes -> Q2 no -> S1").problems[0])
         self.assertIn("after Q1 yes, name the record", walk("Path: Q1 yes [E7] -> Q2 no -> S1").problems[0])
-        self.assertTrue(walk("Path: Q1 no -> B1", verdict="benign").ok)  # "no" asserts no line, so needs none
+        self.assertTrue(walk("Path: Q1 no -> Q3 no -> U2", verdict="unknown").ok)  # "no" asserts no line, so needs none
 
     def test_custom_answers_need_records_too(self):
         dec = SKILLS["deception"]
@@ -92,7 +106,7 @@ class Walking(unittest.TestCase):
     def test_the_walk_must_start_at_the_first_question_and_end_on_an_end_node(self):
         self.assertIn("must start at Q1", walk("Path: Q2 no -> S1").problems[0])
         self.assertIn("stops at Q2", walk("Path: Q1 yes [E1] -> Q2").problems[0])
-        self.assertIn("goes on after it", walk("Path: Q1 no -> B1 -> Q2", verdict="benign").problems[0])
+        self.assertIn("goes on after it", walk("Path: Q1 no -> Q3 no -> U2 -> Q2", verdict="unknown").problems[0])
         self.assertIn("leads to Q2, not Q9", walk("Path: Q1 yes [E1] -> Q9 no -> S1").problems[0])
         self.assertIn("'whatever' in the Path line is not a node", walk("Path: Q1 yes [E1] -> whatever -> S1").problems[0])
 
@@ -124,6 +138,11 @@ class Confidence(unittest.TestCase):
     def test_a_missing_source_on_the_path_caps_at_medium(self):
         self.assertEqual(confidence(self.rev("Path: Q1 yes [E1] -> Q2 missing -> S1"), "agree", "low"),
                          ("medium", False))
+
+    def test_an_unknown_always_goes_to_a_human_even_when_both_models_agree(self):
+        r = self.rev("Path: Q1 no -> Q3 no -> U2", "unknown")
+        self.assertTrue(r.walk.ok, r.walk.problems)
+        self.assertEqual(confidence(r, "agree", "low")[1], True)
 
     def test_a_skill_without_a_tree_never_reaches_high(self):
         # two models agreeing is not enough: with no tree there is nothing but models behind the verdict

@@ -56,7 +56,7 @@ class TwoStageRun(OperatorCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         found = json.loads(path.with_name(path.stem + ".findings.json").read_text())
         self.assertEqual(found["attack"], ["T1059.001", "T1095"])
-        self.assertEqual(found["skills"], [{"name": "triage", "version": "1.0"}, {"name": "fruitshell", "version": "1.1"}])
+        self.assertEqual(found["skills"], [{"name": "triage", "version": "1.0"}, {"name": "fruitshell", "version": "1.2"}])
         self.assertEqual(found["indicators"], ["203.0.113.66"])
         self.assertEqual([e["id"] for e in found["evidence"]], ["E1"])
         self.assertEqual(len(found["evidence"][0]["quotes"]), 2)

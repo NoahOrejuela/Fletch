@@ -1,3 +1,3 @@
 """Fletch: a skill-based defensive-security harness for self-hosted models."""
 
-__version__ = "0.15.0"
+__version__ = "0.15.1"

@@ -1,5 +1,13 @@
 # Upgrading
 
+## To 0.15.1
+
+An end node must begin with its verdict (`B1  benign: ...`), and "not this family" is `unknown`, not benign. The
+watcher pauses on a skill that breaks this, and `fletch skills --lint` names the node. In an operator folder made
+earlier, take `fruitshell`, `reverse-shell-relay`, `ransomware-llm` and `ssh-bruteforce` from `fletch/data/operator`,
+and in your own skills turn a benign node that only rules the skill out into a `U` node. Every `unknown` now asks for
+human review.
+
 ## To 0.15
 
 An operator folder made by an earlier version needs a few lines deleted; `fletch skills --lint` names each one:

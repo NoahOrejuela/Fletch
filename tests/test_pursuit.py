@@ -290,6 +290,19 @@ class Guard(Base):
         self.eng.guard(self.BLOCK, self.ARGS)
         self.assertEqual(len(self.eng.verifier.seen), asked + 1)
 
+    def test_the_second_key_sees_every_line_the_scope_search_found_for_the_value(self):
+        """A report quotes one failed login of seven; the key must be able to see the other six."""
+        lines = [f"failure {n} from 203.0.113.66" for n in range(40)]
+        with mock.patch.object(pursuit.Registry, "call", return_value=("ok", "\n".join(lines), [])):
+            self.eng.scope()
+        self.eng.c = J.replay(self.state, self.eng.case)  # a resumed pursuit shows the same
+        self.eng.guard(self.BLOCK, self.ARGS)
+        asked = str(self.eng.verifier.seen[-1])
+        self.assertIn(f"found 203.0.113.66 in the logs (40 lines, {pursuit.SEEN_LINES} shown)", asked)
+        self.assertIn(lines[0], asked)
+        self.assertIn(lines[-1], asked)
+        self.assertNotIn(lines[20], asked)
+
 
 class Pauses(Base):
     def test_nothing_is_contained_while_the_evidence_could_not_be_preserved(self):

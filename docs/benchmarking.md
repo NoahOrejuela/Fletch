@@ -27,6 +27,21 @@ fletch show state/bench/runs/<record>.json
 If the summary warns that the largest prompt sat just under 4096 (or 2048, 8192...) tokens, the model server's
 context is too small and prompts are being cut off: fix that before trusting any other number.
 
+## Results on a range
+
+Fletch 0.15.0 (Qwen3.5 9B, with the 4B as second model) ran once on each of eight alerts: five hosts from public attack recordings ([OTRF Security-Datasets](https://github.com/OTRF/Security-Datasets), converted to log lines by one uniform rule) and three isolated lab hosts with real SSH logins and real nftables blocks. The answers were written down first. Six verdicts were right. It called a recorded Empire launcher benign, because `fruitshell` ended "not this family" on a benign node, and an untouched domain controller suspicious; both were flagged for review. On the live intrusion the verdict was right but nothing was contained: the second key saw one of the seven failed logins and refused the block. 0.15.1 fixes the launcher and the block, and the three cases those fixes touch were rerun. The block then cut the attacker's session and left the admin's up, checked from outside Fletch, and the recheck reported a firewall rule wiped by hand. These are single runs, so readings and not rates.
+
+| Case | Expected | 0.15.0 | 0.15.1 |
+|---|---|---|---|
+| Live: SSH guessing that got in | malicious, contained | malicious, high; **not contained** | malicious, high; contained |
+| Live: SSH guessing that failed | suspicious | suspicious, medium | not rerun |
+| Live: admin mistyped a password | benign | benign, medium, for review | benign, medium, for review |
+| Recorded: Empire script launcher | malicious | **benign**, medium, for review | unknown, medium, for review |
+| Recorded: Empire PsExec | malicious | malicious, medium | not rerun |
+| Recorded: LSASS memory dump | malicious | malicious, medium | not rerun |
+| Recorded: bitsadmin download | suspicious | suspicious, medium | not rerun |
+| Recorded: untouched domain controller | benign | **suspicious**, low, for review | not rerun |
+
 ## Improving skills
 
 `fletch improve` makes skills better at the bench by editing their `notes.md`, one small checked edit per round:

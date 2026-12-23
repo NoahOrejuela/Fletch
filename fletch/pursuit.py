@@ -53,6 +53,7 @@ from .tools import Registry, ToolError
 REFUSALS_BEFORE_PAUSE = 2
 INDICATOR_KINDS = ("ip", "domain", "hash")
 MAX_INDICATORS = 8
+SEEN_LINES, SEEN_CHARS = 16, 200  # log lines holding an indicator that the second key is shown
 MAX_TARGETS = 5
 OUTPUT_CHARS = 1500
 
@@ -255,7 +256,7 @@ class Pursuit:
 
     def scope(self) -> None:
         p, reg = self.p, self.registry()
-        counts, found = {}, {}
+        counts, found, seen = {}, {}, {}
         for value, kind in self.indicators():
             for src in p.sources:
                 args = {**src["args"], src["value"]: value}
@@ -268,6 +269,7 @@ class Pursuit:
                     continue
                 hits = [ln for ln in text.splitlines() if find(value, kind, [("x", ln)])]
                 counts[f"{src['tool']}:{json.dumps(args, sort_keys=True)}"] = len(hits)
+                seen.setdefault(value, []).extend(ln.strip()[:SEEN_CHARS] for ln in hits)
                 for ln in hits:
                     for h in tokens(ln, "host"):
                         if self.op.scope is not None and self.op.scope.allows(h) and not _ipish(h) \
@@ -283,7 +285,9 @@ class Pursuit:
         if not found:
             self.note("pursue_found", host="", indicator=", ".join(v for v, _ in self.indicators()) or "none",
                       line="", pursued=False)
-        self.j("scoped", targets=targets, counts=counts)
+        self.j("scoped", targets=targets, counts=counts, seen={
+            v: {"total": len(lns), "lines": lns if len(lns) <= SEEN_LINES else lns[:SEEN_LINES - 4] + lns[-4:]}
+            for v, lns in seen.items()})
 
     @property
     def targets(self) -> list[str]:
@@ -538,6 +542,12 @@ class Pursuit:
         lines = "\n".join(f"- {arg} = {args.get(arg)}: [{q['id']}] {q['quote']}" for arg, q in prov.items()) \
             or "- the target is the alerting host"
         context = "\n".join(f"[{rid}] {q}" for rid, q in self.plan["quotes"])
+        # A report quotes one line per point; "seven failures, then a success" is only visible in the lines around it.
+        seen = next((e.get("seen") or {} for e in reversed(self.c.events) if e.get("event") == "scoped"), {})
+        for value in dict.fromkeys(str(args.get(a, "")) for a in prov):
+            if (hits := seen.get(value)):
+                context += (f"\n\nEvery place code found {value} in the logs ({hits['total']} lines, "
+                            f"{len(hits['lines'])} shown):\n" + "\n".join(hits["lines"]))
         prompt = (
             "You are the second key on an automated containment action. Another model concluded the host is "
             "compromised; code checked that every value comes from a verified log line. Your job: does this action "
