@@ -1,5 +1,9 @@
 # Upgrading
 
+## To 0.17
+
+Nothing has to change. To [tell a SIEM](siem.md) what the tools do, copy `siem.toml` from `fletch/data/operator`.
+
 ## To 0.16
 
 Nothing has to change. To get the [host tools](host-tools.md) in an operator folder made earlier, copy `hosts.toml`,

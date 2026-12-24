@@ -1,0 +1,28 @@
+# SIEMs told what the tools do: every call, refusal, approval, undo and verdict, seconds after it is in the audit log.
+# Remove the # from one block, set the token's environment variable, then: fletch siem test
+# Tokens are never written here, only the name of the variable that holds one.
+#
+# Every block also takes:
+#   send = ["tools", "approvals", "cases", "health"]   # the default. "narrative" adds the model's own words
+#   reads = false          # leave out successful read-only calls
+#   start = "beginning"    # the first time, also send what the audit log already holds (default "now")
+
+# [[siem]]
+# name = "splunk"
+# type = "splunk"                       # HTTP Event Collector
+# url = "https://splunk.example:8088"
+# token_env = "FLETCH_SPLUNK_TOKEN"
+# index = "security"                    # optional: the token's default index otherwise
+# ca_file = "/etc/ssl/our-ca.pem"       # optional: when its certificate comes from your own CA
+
+# [[siem]]
+# name = "elastic"
+# type = "elastic"                      # Elasticsearch 8 or later, _bulk API
+# url = "https://elastic.example:9200"
+# token_env = "FLETCH_ELASTIC_API_KEY"  # an API key (the "encoded" form) that may create documents in the index
+# index = "logs-fletch.audit-default"   # this is the default
+
+# [[siem]]
+# name = "wazuh"
+# type = "wazuh"                        # a file the Wazuh agent on this machine reads; rules are in fletch/data/siem/
+# path = "/var/log/fletch-siem.json"

@@ -41,3 +41,17 @@ jobs:
           FLETCH_LIVE: "1"
       - if: runner.os != 'Windows'
         run: sudo env "PATH=$PATH" FLETCH_LIVE=1 "$(command -v python)" -u tests/live_host_tools.py
+
+  # The SIEM adapter against the real thing: Elasticsearch over TLS, a Wazuh manager with our rules, and Vector, which
+  # implements Splunk's collector protocol on its own. (Splunk itself needs its terms accepted, which is the user's to do.)
+  siem:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -u tests/live_siem.py
+        env:
+          FLETCH_LIVE: "1"

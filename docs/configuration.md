@@ -11,6 +11,7 @@
 | `operator/temperament.toml` | Levels, lowest first: allowed risk classes, approval (`auto`, `ask`, `deny`), step, time and stage limits, stance, `review_below`. |
 | `operator/scope.toml` | The assets a run may act on (host patterns, networks). Without it, every scope-checked argument is refused. `protect` lists assets no response may ever touch (domain controllers, the model server); loopback, link-local and Fletch's own host and model servers are always protected. |
 | `operator/hosts.toml` | Machines besides this one that the [host tools](host-tools.md) may reach, by SSH or WinRM. One that is not listed is never contacted. |
+| `operator/siem.toml` | The [SIEMs](siem.md) that hear what the tools do. The starter names none. |
 | `operator/unattended.toml` | Unattended mode: rules that route alerts to runs, the tools each rule may run on its own and their bounds, budgets, expiries, the notifier. |
 
 The starter folder ships a `triage` router, five skills with a decision tree (`fruitshell`, `reverse-shell-relay`,
