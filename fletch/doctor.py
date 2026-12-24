@@ -134,6 +134,27 @@ def _unattended_checks(root: Path, state: Path) -> list[Check]:
     return out
 
 
+def _siem_checks(root: Path, state: Path) -> list[Check]:
+    from . import siem
+    out = []
+    try:
+        for d in siem.load(root):
+            behind, last = siem.lag(state, d)
+            if d.token_env and not os.environ.get(d.token_env):
+                out.append(Check("warn", f"siem {d.name}: {d.token_env} is not set, so nothing can be sent",
+                                 set_var(d.token_env, "its token")))
+            elif last.get("error"):
+                out.append(Check("warn", f"siem {d.name}: {behind} bytes of the audit log not delivered: {last['error']}",
+                                 "fletch siem test"))
+            elif not last:
+                out.append(Check("info", f"siem {d.name}: nothing sent yet", "fletch siem test"))
+            else:
+                out.append(Check("ok", f"siem {d.name}: {last.get('sent', 0)} event(s) sent, last {last.get('last_sent') or 'never'}"))
+    except siem.SiemError as exc:
+        out.append(Check("fail", str(exc), "docs/siem.md"))
+    return out
+
+
 def _pursuit_checks(root: Path, state: Path) -> list[Check]:
     """Pursuits: is the second key a different model, and is anything paused or still contained."""
     from . import journal
@@ -208,6 +229,7 @@ def run(operator: str, state: str, *, context_chars: int = 48_000, out=None) -> 
         checks.append(_intel_check(Path(operator)))
         checks += _lebel_checks(Path(operator))
         checks += _unattended_checks(Path(operator), Path(state))
+        checks += _siem_checks(Path(operator), Path(state))
     for c in checks:
         print(f"  {MARK[c.level]}  {c.what}", file=out)
         if c.fix and c.level != "ok":

@@ -557,6 +557,37 @@ def cmd_doctor(a) -> int:
     return doctor.run(a.operator, a.state, context_chars=a.context_chars)
 
 
+def cmd_siem(a) -> int:
+    import threading
+
+    from . import siem
+    dests = [d for d in siem.load(a.operator) if a.name in ("", d.name)]
+    if not dests:
+        print(f"{a.operator}/siem.toml names no destination" + (f" called {a.name}" if a.name else "") + "; see docs/siem.md",
+              file=sys.stderr)
+        return 2
+    if a.action == "follow":
+        print(f"sending to {', '.join(d.name for d in dests)} as Fletch works; Ctrl-C stops it", file=sys.stderr)
+        siem.follow(a.state, dests, threading.Event())
+    bad = 0
+    for d in dests:
+        try:
+            if a.action == "test":
+                siem.test(d)
+                print(f"{d.name}: it took a test event")
+            elif a.action == "send":
+                print(f"{d.name}: {siem.send(a.state, d, wait=5)} event(s) sent")
+            else:
+                behind, last = siem.lag(a.state, d)
+                bad += bool(last.get("error"))
+                print(f"{d.name} ({d.type}): {last.get('sent', 0)} sent, last {last.get('last_sent') or 'never'}, "
+                      f"{behind} bytes of the audit log to go" + (f"\n  failing: {last['error']}" if last.get("error") else ""))
+        except siem.Unavailable as exc:
+            bad += 1
+            print(f"{d.name}: {exc}", file=sys.stderr)
+    return 1 if bad else 0
+
+
 def cmd_audit(a) -> int:
     ok, msg = audit.verify(Path(a.state) / "audit.jsonl")
     print(msg)
@@ -667,6 +698,11 @@ def main(argv=None) -> int:
     s = sub.add_parser("show", help="print a run record (state/runs or state/bench/runs) as a readable transcript")
     s.add_argument("record")
     s.set_defaults(fn=cmd_show)
+    s = sub.add_parser("siem", help="tell Splunk, Elastic or Wazuh what the tools did (operator/siem.toml): "
+                                    "status | test | send | follow")
+    s.add_argument("action", choices=["status", "test", "send", "follow"])
+    s.add_argument("--name", default="", help="only this destination")
+    s.set_defaults(fn=cmd_siem)
     s = sub.add_parser("audit", help="audit verify: check the audit log's chain")
     s.add_argument("action", choices=["verify"])
     s.set_defaults(fn=cmd_audit)
@@ -683,6 +719,10 @@ def main(argv=None) -> int:
                 a.state = str(found.parent / "state")
             print(f"(using operator folder {found})", file=sys.stderr)
     try:
+        if a.cmd in ("run", "watch") or getattr(a, "action", "") in ("approve", "deny", "hold", "resume", "release", "rehearse"):
+            from .siem import shipping
+            with shipping(a.operator, a.state):
+                return a.fn(a)
         return a.fn(a)
     except (SkillError, PolicyError, ConfigError, ValueError, OSError) as exc:
         if a.debug:

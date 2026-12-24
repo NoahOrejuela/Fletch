@@ -1,0 +1,49 @@
+<!-- Fletch rules for Wazuh. Copy to /var/ossec/etc/rules/fletch_rules.xml on the manager and restart it.
+     Without rules Wazuh reads the events and shows none of them. Change the ids if 117500 to 117519 are taken. -->
+<group name="fletch,">
+
+  <rule id="117500" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="fletch.schema">^1$</field>
+    <description>$(fletch.title)</description>
+  </rule>
+
+  <rule id="117501" level="0">
+    <if_sid>117500</if_sid>
+    <field name="fletch.kind">^unattended_heartbeat$</field>
+    <description>Fletch watcher heartbeat</description>
+  </rule>
+
+  <rule id="117502" level="7">
+    <if_sid>117500</if_sid>
+    <field name="fletch.severity">^medium$</field>
+    <description>$(fletch.title)</description>
+  </rule>
+
+  <rule id="117503" level="10">
+    <if_sid>117500</if_sid>
+    <field name="fletch.severity">^high$</field>
+    <description>$(fletch.title)</description>
+  </rule>
+
+  <rule id="117504" level="14">
+    <if_sid>117500</if_sid>
+    <field name="fletch.kind">^audit_broken$</field>
+    <description>Fletch audit log was changed: $(fletch.why)</description>
+    <group>log_tampering,</group>
+  </rule>
+
+  <rule id="117505" level="12">
+    <if_sid>117503</if_sid>
+    <field name="fletch.status">^scope_violation$</field>
+    <description>Fletch tried to use $(fletch.tool) outside its scope: $(fletch.why)</description>
+  </rule>
+
+  <rule id="117506" level="10">
+    <if_sid>117502</if_sid>
+    <field name="fletch.tool">^disable_account$|^stop_process$|^isolate_host$|^quarantine_file$|^disable_service$|^disable_task$</field>
+    <field name="fletch.status">^ok$</field>
+    <description>Fletch changed a host: $(fletch.title)</description>
+  </rule>
+
+</group>
