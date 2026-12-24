@@ -13,6 +13,7 @@ import ipaddress
 import os
 import re
 import socket
+import threading
 import tomllib
 from urllib.parse import urlsplit
 from dataclasses import dataclass
@@ -73,6 +74,9 @@ def _entries(path: Path, key: str, values) -> tuple[list[str], list]:
     return names, nets
 
 
+OWN_NAME_SECONDS = 3
+
+
 def self_assets(env=None, extra=()) -> frozenset[str]:
     """What Fletch itself depends on, so no autonomous action may cut it off: this host (its names and addresses),
     the model and verifier servers, and any extra names the caller adds (decoy binds, the notifier's host).
@@ -80,7 +84,7 @@ def self_assets(env=None, extra=()) -> frozenset[str]:
     env = os.environ if env is None else env
     out: set[str] = set()
 
-    def add(name: str) -> None:
+    def add(name: str, out: set[str] = out) -> None:
         name = str(name).strip().strip("[]").lower().rstrip(".")
         if not name:
             return
@@ -96,8 +100,20 @@ def self_assets(env=None, extra=()) -> frozenset[str]:
         except (OSError, UnicodeError):
             pass
 
-    for n in {socket.gethostname(), socket.getfqdn()}:
-        add(n)
+    # This host's own name often has no DNS entry (a Mac's NAME.local), and looking it up then took 35 s and more. Its
+    # name and the addresses it talks from are known without DNS; what DNS adds is waited for briefly.
+    me = socket.gethostname().lower()
+    out |= {me, me.split(".")[0]}
+    for family, far in ((socket.AF_INET, "192.0.2.1"), (socket.AF_INET6, "2001:db8::1")):
+        with contextlib.suppress(OSError), socket.socket(family, socket.SOCK_DGRAM) as s:
+            s.connect((far, 9))  # a datagram socket sends nothing here: it only picks the address it would use
+            out.add(str(s.getsockname()[0]).split("%")[0])
+    looked_up: set[str] = set()
+    t = threading.Thread(target=lambda: (add(me, looked_up), add(socket.getfqdn(), looked_up)), daemon=True,
+                         name="own-name-lookup")
+    t.start()
+    t.join(OWN_NAME_SECONDS)
+    out |= looked_up.copy()
     for var in ("FLETCH_BASE_URL", "FLETCH_VERIFY_BASE_URL", "FLETCH_REPORT_BASE_URL", "FLETCH_REFLECT_BASE_URL"):
         if env.get(var):
             with contextlib.suppress(ValueError):

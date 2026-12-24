@@ -149,6 +149,7 @@ tried and removed.
 | [Getting started](docs/getting-started.md) | Requirements, Windows, small models, troubleshooting, exit codes |
 | [How a run works](docs/how-it-works.md) | Stages, evidence, verification, confidence |
 | [Configuration](docs/configuration.md) | The operator folder, temperaments, environment variables |
+| [Tools for real hosts](docs/host-tools.md) | Evidence, IAM checks and responses on Windows, Linux and macOS |
 | [Writing a skill](docs/writing-skills.md) | Skill format, decision trees, prescribed responses |
 | [Unattended mode](docs/unattended.md) | Alerts, rules, approvals, pursuit and undo |
 | [Incident reports](docs/incident-reports.md) | Building reports, framework fingerprinting |

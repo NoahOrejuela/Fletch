@@ -247,7 +247,7 @@ class HttpDecoy(Tmp):
             for s in socks:
                 s.close()
         self.assertEqual(answered, 200)  # the threaded decoys answered at most 64 at a time
-        self.assertEqual(threading.active_count(), 2)  # this thread and the hive's: none per connection
+        self.assertEqual(sum(t.name != "own-name-lookup" for t in threading.enumerate()), 2)  # this thread and the hive's: none per connection
 
 
 class TcpAndSsh(Tmp):

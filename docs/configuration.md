@@ -10,11 +10,12 @@
 | `operator/tools.toml` | The only tools a run can call: fixed commands, no shell, `read` / `change` / `probe` risk, `base = true` for evidence tools offered in every stage. A change tool can name its `undo`, a read tool that checks it worked (`verify`), how long to wait before checking (`settle_seconds`), and whether it is `disruptive`; arguments can carry a `kind` (ip, cidr, host, domain, account, hash, port). |
 | `operator/temperament.toml` | Levels, lowest first: allowed risk classes, approval (`auto`, `ask`, `deny`), step, time and stage limits, stance, `review_below`. |
 | `operator/scope.toml` | The assets a run may act on (host patterns, networks). Without it, every scope-checked argument is refused. `protect` lists assets no response may ever touch (domain controllers, the model server); loopback, link-local and Fletch's own host and model servers are always protected. |
+| `operator/hosts.toml` | Machines besides this one that the [host tools](host-tools.md) may reach, by SSH or WinRM. One that is not listed is never contacted. |
 | `operator/unattended.toml` | Unattended mode: rules that route alerts to runs, the tools each rule may run on its own and their bounds, budgets, expiries, the notifier. |
 
 The starter folder ships a `triage` router, five skills with a decision tree (`fruitshell`, `reverse-shell-relay`,
-`ssh-bruteforce`, `aspx-webshell`, `ransomware-llm`), `deception`, the general `ir-malware-host`, and example response
-tools that only print what they would do.
+`ssh-bruteforce`, `aspx-webshell`, `ransomware-llm`), `deception`, the general `ir-malware-host`, [tools for real hosts](host-tools.md),
+and example response tools that only print what they would do.
 
 ## Temperaments
 

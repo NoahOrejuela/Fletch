@@ -102,8 +102,10 @@ class Quivers(OperatorCase):
         self.assertEqual(self.op.problems(), [])
 
     def test_ceiling_follows_temperament(self):
-        self.assertEqual(self.q("low").ceiling, {"read_log", "search_logs", "check_indicator"})
-        self.assertEqual(self.q("medium").ceiling, {"read_log", "search_logs", "check_indicator", "block_destination", "block_source",
+        logs = {"read_log", "search_logs", "check_indicator"}
+        host = {n for n in self.op.skills["ir-malware-host"].tools if self.op.tools[n].risk == "read"}
+        self.assertEqual(self.q("low").ceiling, logs | host)
+        self.assertEqual(self.q("medium").ceiling, logs | host | {"block_destination", "block_source",
                                                      "lebel_lint", "lebel_deploy", "lebel_status", "lebel_report",
                                                      "lebel_stop"})
         self.assertIn("isolate_host", self.q("high").ceiling)
