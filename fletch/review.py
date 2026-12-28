@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .evidence import IOC, LINE_REF, REF, Store, norm
+from .evidence import IOC, LINE_REF, REF, Store, norm, split_lines
 from .policy import CONFIDENCE
 from .skills import Skill
 
@@ -107,7 +107,7 @@ def _read_path(text: str) -> tuple[list[tuple[str, str, list[str]]], str]:
 def _shown(pattern: re.Pattern, store: Store) -> str:
     """The first line of evidence a question's Check pattern matches, as `E1:L3 shows it: ...`, or ''."""
     return next((f"{r.id}:L{n} shows it: {ln[:200]}" for r in store.records.values() if r.intact()
-                 for n, ln in enumerate(r.text.splitlines(), 1) if pattern.search(ln)), "")
+                 for n, ln in enumerate(split_lines(r.text), 1) if pattern.search(ln)), "")
 
 
 def check_path(report: str, skill: Skill, verdict: str, cited: set[str], store: Store | None = None) -> Walk:

@@ -29,7 +29,7 @@ from pathlib import Path
 
 from .audit import entries
 from .audit import verify as verify_audit
-from .evidence import IOC, digest, norm
+from .evidence import IOC, digest, norm, split_lines
 from .fingerprint import Intel
 from .model import ModelError
 
@@ -189,7 +189,7 @@ def build_facts(case: Case, operator, state: Path | None = None) -> Facts:
         if not rec:
             continue
         for q in quotes:
-            for line in rec["text"].splitlines():
+            for line in split_lines(rec["text"]):
                 if norm(q) in norm(line) and line not in seen:
                     seen.add(line)
                     if w := _when(line, year):
@@ -274,7 +274,7 @@ def case_text(case: Case, facts: Facts) -> str:
     out.append("\n# Evidence records (cite as [R#:E#]; quote only text that is inside the record)")
     for key, rec in facts.records.items():
         if key in facts.cited:
-            lines = [l for l in rec["text"].splitlines() if any(norm(q) in norm(l) for q in facts.cited[key])]
+            lines = [l for l in split_lines(rec["text"]) if any(norm(q) in norm(l) for q in facts.cited[key])]
             out.append(f"[{key}] {rec['tool']} {json.dumps(rec.get('args'))}\n" + "\n".join(lines[:20]))
     if facts.timeline:
         out.append("\n# Timeline (from the evidence)")

@@ -273,7 +273,7 @@ def audit_connections(seconds, *_):
             image = p.get("image") or ("no visible owner" if c["pid"] == 0 else "?")
             if c["state"] == "LISTEN":
                 listening[(image, c["lip"], c["lport"])] = p
-            elif c["rip"] and c["pid"] and not ipaddress.ip_address(c["rip"].split("%")[0]).is_loopback:
+            elif c["rport"] and c["pid"] and not ipaddress.ip_address(c["rip"].split("%")[0]).is_loopback:  # port 0: not connected
                 e = seen.setdefault((image, c["rip"], c["rport"]), {"rounds": set(), "ports": set(), "first": set(), "p": p, "lport": c["lport"]})
                 e["rounds"].add(rounds)
                 if rounds > 1 and c["lport"] not in e["first"]:  # connections already open when we started are not news
@@ -475,8 +475,9 @@ def _cron():
                 yield row(f"{stamp(os.stat(path).st_mtime)} {ME} cron", Path=path, CommandLine=ln, Note="odd command" if ODD.search(ln) else "")
     for d in ("hourly", "daily", "weekly", "monthly"):
         for path in sorted(glob.glob(f"/etc/cron.{d}/*")):
-            if not package_of(path):
-                yield row(f"{stamp(os.stat(path).st_mtime)} {ME} cron", Path=path, Note="no package installed this file")
+            pack = package_of(path)
+            if not pack:
+                yield row(f"{stamp(os.stat(path).st_mtime)} {ME} cron", Path=path, Note="" if pack is None else "no package installed this file")
 
 
 def _shell_files():
@@ -523,15 +524,18 @@ def digest(path):
 
 
 def package_of(path):
-    """The package that installed a file, '' for none or no package manager."""
+    """The package that installed a file, '' when none did, None when no package manager here can say."""
+    asked = False
     for p in dict.fromkeys((path, os.path.realpath(path), re.sub(r"^/usr(/s?bin/|/lib)", r"\1", path))):  # merged /usr: either name may be listed
         code, out, _ = run("dpkg", "-S", p)
+        asked |= code != 127  # 127: not installed
         if code == 0 and ": " in out:
             return out.split(": ")[0]
         code, out, _ = run("rpm", "-qf", p)
+        asked |= code != 127
         if code == 0 and out.strip():
             return out.split()[0]
-    return ""
+    return "" if asked else None
 
 
 def show_file(path, *_):
@@ -556,7 +560,8 @@ def show_file(path, *_):
             code, out, _ = run("xattr", "-p", "com.apple.quarantine", path)
             more["DownloadedFrom"] = out if code == 0 else ""
         else:
-            more["Package"] = package_of(path) or "none: no package installed this file"
+            pack = package_of(path)
+            more["Package"] = "unknown: neither dpkg nor rpm is here" if pack is None else pack or "none: no package installed this file"
             code, out, _ = run("lsattr", "-d", path)
             more["Attributes"] = "immutable" if code == 0 and "i" in out.split()[0] else ""
         with open(path, "rb") as f:
@@ -607,9 +612,9 @@ def _shadow():
 def disabled(name):
     """Whether an account is closed to every way of logging in, as disable_account leaves it."""
     if MAC:
-        return bool(re.search(r"not allowed|disabled", " ".join(run("pwpolicy", "-u", name, "authentication-allowed")[1:]), re.I))
-    f = _shadow()[name]
-    return f[1].startswith(("!", "*")) and f[7].strip() != "" and int(f[7]) * 86400 <= time.time()
+        return bool(re.search(r"not allowed|disabled", " ".join(run("pwpolicy", "-u", name, "authentication-allowed")[1:]).replace(name, ""), re.I))
+    f = _shadow().get(name)  # none: an account from a directory (LDAP, AD), which is not ours to judge
+    return f is not None and f[1].startswith(("!", "*")) and f[7].strip() != "" and int(f[7]) * 86400 <= time.time()
 
 
 def _accounts():
@@ -753,6 +758,17 @@ def recall(kind, name, drop=False):
     return data
 
 
+def change(kind, name, was, *cmd):
+    """How it was goes on record, then the command runs. The record comes first, so a crash in between can be undone; one
+    that did nothing leaves none, or a later undo would act on something Fletch never did."""
+    remember(kind, name, was)
+    try:
+        must(*cmd)
+    except RuntimeError:
+        recall(kind, name, drop=True)
+        raise
+
+
 def ancestors():
     procs, pid, out = processes(), os.getpid(), []
     while pid in procs and pid not in out:
@@ -880,7 +896,8 @@ def stop_process(pid, name, *_):
     is_ = os.path.basename(p["image"].replace(" (deleted)", ""))
     if name not in (is_, p["image"], p["image"].replace(" (deleted)", "")):
         raise Refused(f"process {pid} is {is_}, not {clean(name)}. Process ids are reused: look again")
-    if pid < 3 or KEEP_RUNNING.match(is_) or is_.startswith("[") or EDR.search(is_):
+    planted = OPEN_DIRS.search(p["image"]) or re.match(r"/(home|Users|root|var/root|(private/)?var/folders)/", p["image"])  # the real ones never run from there
+    if pid < 3 or is_.startswith("[") or ((KEEP_RUNNING.match(is_) or EDR.search(is_)) and not planted):
         raise Refused(f"{is_} is part of the system or its security")
     if pid in ancestors():
         raise Refused(f"process {pid} is running Fletch")
@@ -911,14 +928,20 @@ def quarantine(path, *_):
     pack = "" if MAC else package_of(real)
     if pack:
         raise Refused(f"{real} was installed by the package {pack}. Reinstall that package instead")
-    if VITAL.search(real) and (MAC or not re.match(r"/(usr|bin|sbin)/", real)):
-        raise Refused(f"{real} is part of the system")
+    if VITAL.search(real) and (MAC or pack is None or not re.match(r"/(usr|bin|sbin)/", real)):  # no package put it there: it may go
+        raise Refused(f"{real} is part of the system" + ("" if MAC or pack == "" else ", as far as can be told without dpkg or rpm"))
     held = os.path.join(folder, uuid.uuid4().hex + ".quarantined")
+    before = recall("quarantine", path)
+    if before:  # the same path was cleaned once already: that file goes by the name it is held under from now on
+        remember("quarantine", before["held"], before)
     remember("quarantine", path, {"held": held, "sha256": digest(real), "mode": stat.S_IMODE(s.st_mode), "uid": s.st_uid, "gid": s.st_gid, "real": real})
     try:
         shutil.move(real, held)
     except OSError:
         recall("quarantine", path, drop=True)
+        if before:
+            remember("quarantine", path, before)
+            recall("quarantine", before["held"], drop=True)
         raise
     os.chown(held, 0, 0, follow_symlinks=False)
     os.chmod(held, 0o400)
@@ -926,6 +949,8 @@ def quarantine(path, *_):
         remember("quarantine", path, dict(recall("quarantine", path), sha256=digest(held)))
         yield "note: the file changed while it was being moved; the copy held is the later one"
     yield row(f"quarantined on {ME}", Path=path, SHA256=digest(held), Held=held)
+    if before:
+        yield row("note: an earlier file from this path is still held; restore it by this name", Path=before["held"], SHA256=before["sha256"])
     users = [p for p in processes().values() if p["image"].replace(" (deleted)", "") in (real, held)]
     for p in users:
         yield row("note: a process started from it keeps running", pid=p["pid"], CommandLine=p["cmd"])
@@ -984,13 +1009,11 @@ def disable_service(name, *_):
         raise Refused(f"no service named {clean(name)} on {ME}")
     if not s["on"] and not s["running"]:
         raise Refused("it was already stopped and disabled, so there is nothing to undo later")
-    remember("services", name, s)
     if MAC:
-        must("launchctl", "disable", f"system/{name}")
+        change("services", name, s, "launchctl", "disable", f"system/{name}")
         run("launchctl", "bootout", f"system/{name}")
     else:
-        if s["on"]:
-            must("systemctl", "disable", name)
+        change("services", name, s, "systemctl", "disable" if s["on"] else "stop", name)
         must("systemctl", "stop", name)
     yield row(f"stopped and disabled service on {ME}", Service=name, Path=s["command"])
 
@@ -1028,18 +1051,18 @@ def disable_account(name, *_):
         raise Refused(f"{name} is root, or the account Fletch runs as")
     if u.pw_uid < (500 if MAC else 1000):
         raise Refused(f"{name} is a system account: stop its service instead")
+    if not MAC and name not in _shadow():
+        raise Refused(f"{name} is not a local account: disable it in the directory it comes from")
     if disabled(name):
         raise Refused("it was already disabled, so there is nothing to undo later")
     left = [a for a in admins() - {name, "root"} if not disabled(a)]
     if name in admins() and not left:
         raise Refused(f"{name} is the last administrator of {ME}")
     if MAC:
-        remember("accounts", name, {})
-        must("pwpolicy", "-u", name, "-disableuser")
+        change("accounts", name, {}, "pwpolicy", "-u", name, "-disableuser")
     else:  # a lock stops only the password; an expiry date stops ssh keys too
         s = _shadow()[name]
-        remember("accounts", name, {"locked": s[1].startswith("!"), "expires": s[7]})
-        must("usermod", "--lock", "--expiredate", "1", name)
+        change("accounts", name, {"locked": s[1].startswith("!"), "expires": s[7]}, "usermod", "--lock", "--expiredate", "1", name)
     yield f"disabled account {name} on {ME}: no new logins" + ("" if MAC else " by password or ssh key")
     for p in [p for p in processes().values() if p["user"] == name][:20]:
         yield row("note: still running as this account", pid=p["pid"], Image=p["image"], CommandLine=p["cmd"])

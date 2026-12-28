@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import ipaddress
+import io
 import json
 import os
 import socket
@@ -80,10 +82,15 @@ def _short(value, most: int = TEXT):
     return s if len(s) <= most else s[:most] + "..."
 
 
+def _word(e: dict, key: str) -> str:
+    """A field that should be text, as text: this log may hold lines nobody here wrote, and none may stop the sender."""
+    return v if isinstance(v := e.get(key), str) else ""
+
+
 def severity(e: dict) -> str:
-    kind = e.get("kind", "")
+    kind = _word(e, "kind")
     if kind == "tool":
-        status, risk = e.get("status"), e.get("risk")
+        status, risk = _word(e, "status"), _word(e, "risk")
         if status == "scope_violation":
             return "high"
         if status in ("denied", "queued") or (status == "failed" and risk != "read"):
@@ -92,7 +99,7 @@ def severity(e: dict) -> str:
             return "low"
         return "high" if risk == "probe" else "medium"
     if kind in ("run_end", "unattended_run"):
-        return {"malicious": "high", "suspicious": "medium"}.get(e.get("verdict", ""), "low")
+        return {"malicious": "high", "suspicious": "medium"}.get(_word(e, "verdict"), "low")
     if kind in ("unattended_expired", "pursue_undo", "pursue_verify") and e.get("ok") is False:
         return "high"  # a change that should be gone or in effect, and is not
     return KINDS.get(kind, ("health", "low"))[1]
@@ -100,7 +107,7 @@ def severity(e: dict) -> str:
 
 def event(e: dict) -> dict:
     """The common form each destination starts from. Names are the audit log's, plus who, where and how serious."""
-    kind = str(e.get("kind", "unknown"))
+    kind = _word(e, "kind") or "unknown"
     args = e.get("args") if isinstance(e.get("args"), dict) else {}
     args = {str(k)[:60]: _short(v) for k, v in args.items()}
     if len(json.dumps(args)) > WHOLE:
@@ -110,11 +117,12 @@ def event(e: dict) -> dict:
     how = str(e.get("status") or e.get("verdict") or "")
     if not how and "ok" in e:
         how = "ok" if e["ok"] else "failed"
+    ident = _word(e, "hash") or hashlib.sha256(json.dumps(e, sort_keys=True, default=str).encode()).hexdigest()
     out = {
-        "schema": 1, "id": e.get("hash", ""), "time": e.get("t", ""), "kind": kind, "group": KINDS.get(kind, ("health", ""))[0],
+        "schema": 1, "id": ident, "time": iso(_epoch(e.get("t"))), "kind": kind, "group": KINDS.get(kind, ("health", ""))[0],
         "severity": severity(e), "sensor": socket.gethostname(),
         "title": " ".join(x for x in ("fletch", *what, how, f"on {target}" if target else "") if x),
-        "target": str(target), "args": args, "chain_prev": e.get("prev", ""),
+        "target": str(target), "args": args, "chain_prev": _word(e, "prev"),
     }
     for k in ("tool", "status", "risk", "approval", "approval_by", "dry_run", "ok", "case", "alert", "rule", "why", "by", "verdict",
               "confidence", "needs_review", "error", "temperament", "indicator", "after", "seconds", "problems", "text",
@@ -163,7 +171,7 @@ def read(log: Path, place: Place) -> tuple[list[dict], Place]:
         data = f.read(BATCH_BYTES)
         while b"\n" not in data and len(data) < size - here.offset:  # one line longer than a batch
             data += f.read(BATCH_BYTES)
-    for raw in data.splitlines(keepends=True):
+    for raw in io.BytesIO(data):  # ends a line at \n alone; splitlines() would wait forever after a stray \r
         if not raw.endswith(b"\n") or len(out) >= BATCH:
             break  # still being written, or enough for one batch
         try:
@@ -225,20 +233,22 @@ class Destination:
         {"splunk": self._splunk, "elastic": self._elastic, "wazuh": self._wazuh}[self.type](events)
 
     def _post(self, path: str, body: bytes, auth: str, kind: str) -> tuple[int, dict]:
-        token = os.environ.get(self.token_env, "")
+        token = os.environ.get(self.token_env, "").strip()
         if not token:
             raise Unavailable(f"the environment variable {self.token_env} is not set")
+        if not (token.isascii() and token.isprintable()):  # http.client would refuse it, and quote it in the error
+            raise Unavailable(f"the token in {self.token_env} holds a character that cannot be sent")
         req = urllib.request.Request(self.url.rstrip("/") + path, body, {"Authorization": f"{auth} {token}", "Content-Type": kind})
         handlers: list = [_NoRedirect()]
-        if self.url.startswith("https:"):
-            handlers.append(urllib.request.HTTPSHandler(context=tls(self.ca_file)))
         try:
+            if self.url.startswith("https:"):
+                handlers.append(urllib.request.HTTPSHandler(context=tls(self.ca_file)))
             with urllib.request.build_opener(*handlers).open(req, timeout=self.timeout) as r:
                 code, text = r.status, r.read()
         except urllib.error.HTTPError as exc:
             code, text = exc.code, exc.read(5000)
-        except (OSError, ValueError) as exc:  # URLError, a timeout, a bad certificate
-            raise Unavailable(f"cannot reach {self.url}: {getattr(exc, 'reason', exc)}") from None
+        except (OSError, ValueError, http.client.HTTPException) as exc:  # URLError, a timeout, a bad certificate, half an answer
+            raise Unavailable(f"cannot reach {self.url}: {getattr(exc, 'reason', exc) or type(exc).__name__}") from None
         try:
             answer = json.loads(text)
         except ValueError:
@@ -280,10 +290,10 @@ class Destination:
             lines += [json.dumps({"create": {"_id": ev["id"]}}), json.dumps(ecs(ev), ensure_ascii=False)]
         path = f"/{urllib.parse.quote(self.index or 'logs-fletch.audit-default', safe='')}/_bulk"
         code, answer = self._post(path, ("\n".join(lines) + "\n").encode(), "ApiKey", "application/x-ndjson")
-        if code != 200 or "items" not in answer:
+        if code != 200 or not isinstance(answer.get("items"), list) or len(answer["items"]) != len(events):
             err = answer.get("error")
             raise Unavailable(f"Elasticsearch answered HTTP {code}: {_short(err.get('reason') if isinstance(err, dict) else err, 300)}")
-        for ev, item in zip(events, answer["items"], strict=True):
+        for ev, item in zip(events, answer["items"]):
             got = item.get("create", {})
             status, why = got.get("status", 0), got.get("error", {})
             if status in (200, 201, 409):  # 409: this id is there already, from a try whose answer was lost
@@ -308,11 +318,11 @@ class Destination:
             raise Unavailable(f"cannot write {path}: {exc.strerror or exc}") from None
 
 
-def _epoch(t: str) -> float:
+def _epoch(t) -> float:
     import datetime
     try:
         return datetime.datetime.fromisoformat(t).timestamp()
-    except ValueError:
+    except (TypeError, ValueError):
         return time.time()
 
 
@@ -358,7 +368,10 @@ def load(operator: str | Path) -> list[Destination]:
     http = common | {"url", "token_env", "index", "ca_file", "timeout"}
     allowed = {"splunk": http, "elastic": http, "wazuh": common | {"path"}}
     out: list[Destination] = []
-    for d in data.get("siem", []):
+    entries = data.get("siem", [])
+    if not isinstance(entries, list) or not all(isinstance(d, dict) for d in entries):
+        raise SiemError("siem.toml: each destination starts with [[siem]], in double brackets")
+    for d in entries:
         name, type_ = d.get("name", d.get("type", "")), d.get("type")
         where = f"siem.toml [{name}]"
         if type_ not in allowed:
@@ -367,6 +380,13 @@ def load(operator: str | Path) -> list[Destination]:
             raise SiemError(f"{where}: unknown setting '{sorted(set(d) - allowed[type_])[0]}' for {type_}")
         if not str(name).replace("-", "").replace("_", "").isalnum() or name in {x.name for x in out}:
             raise SiemError(f"{where}: name must be letters, digits, - and _, and used once")
+        for k in {"url", "token_env", "index", "ca_file", "path", "name"} & set(d):
+            if not isinstance(d[k], str):
+                raise SiemError(f"{where}: {k} must be text in quotes")
+        if not isinstance(d.get("reads", True), bool):
+            raise SiemError(f"{where}: reads is true or false")
+        if isinstance(t := d.get("timeout", 10), bool) or not isinstance(t, (int, float)) or not 0 < t <= 300:
+            raise SiemError(f"{where}: timeout is a number of seconds, up to 300")
         send = d.get("send", list(DEFAULT_SEND))
         if not isinstance(send, list) or not send or set(send) - set(GROUPS):
             raise SiemError(f"{where}: send is a list of: {', '.join(GROUPS)}")
@@ -491,10 +511,11 @@ def follow(state: str | Path, dests: list[Destination], stop: threading.Event, *
                 if failing.pop(d.name, None):
                     say(f"siem {d.name}: delivering again")
                 pause.pop(d.name, None)
-            except (Unavailable, OSError) as exc:
-                if failing.get(d.name) != str(exc):
-                    say(f"siem {d.name}: {exc}. Nothing is lost: it is sent once this works")
-                failing[d.name] = str(exc)
+            except Exception as exc:  # noqa: BLE001 - whatever it is, the thread must outlive it: it is said, and tried again
+                why = str(exc) if isinstance(exc, (Unavailable, OSError)) else f"{type(exc).__name__}: {exc}"
+                if failing.get(d.name) != why:
+                    say(f"siem {d.name}: {why}. Nothing is lost: it is sent once this works")
+                failing[d.name] = why
                 pause[d.name] = min(60.0, pause.get(d.name, every) * 2)
                 due[d.name] = time.monotonic() + pause[d.name]
         if ending:

@@ -33,6 +33,9 @@ def write_json(path: Path, data) -> None:
     os.replace(tmp, path)
 
 
+_HELD: set[str] = set()  # the locks this process holds
+
+
 class Lock:
     """One holder at a time, the same on every OS: a file created exclusively, holding the holder's pid. A lock
     whose holder is gone is taken over; a file just created and not yet written is respected for a few seconds."""
@@ -57,6 +60,7 @@ class Lock:
             with os.fdopen(fd, "w") as f:
                 f.write(f"{os.getpid()}\n")
             self.held = True
+            _HELD.add(str(self.path))
             return True
 
     def _stale(self) -> bool:
@@ -66,6 +70,8 @@ class Lock:
             return False  # gone already: the next try creates it
         if not text.isdigit():
             return age > 5  # being written right now, or left half-written by a crash long ago
+        if int(text) == os.getpid():  # ours, or left by an earlier process of this number: in a container, every time
+            return str(self.path) not in _HELD
         from .lebel.hive import pid_alive  # here: it brings asyncio along. os.kill(pid, 0) would kill on Windows
         return not pid_alive(int(text))
 
@@ -74,6 +80,7 @@ class Lock:
             with contextlib.suppress(OSError):
                 if self.path.read_text().strip() == str(os.getpid()):
                     self.path.unlink()
+            _HELD.discard(str(self.path))
             self.held = False
 
     def __enter__(self):

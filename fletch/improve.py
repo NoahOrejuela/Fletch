@@ -133,12 +133,9 @@ def pick_skill(score: Score, scenarios, skills, only: str = "", skip: set[str] =
 
 
 def parse_json(text: str) -> dict:
-    start, depth = text.find("{"), 0
-    for i in range(max(start, 0), len(text)):
-        depth += {"{": 1, "}": -1}.get(text[i], 0)
-        if start >= 0 and depth == 0:
-            return json.loads(text[start:i + 1])
-    raise ValueError("no JSON object in the reply")
+    if (start := text.find("{")) < 0:
+        raise ValueError("no JSON object in the reply")
+    return json.JSONDecoder().raw_decode(text, start)[0]
 
 
 class Improver:

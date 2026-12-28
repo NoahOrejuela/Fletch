@@ -330,7 +330,7 @@ class Crashes(Unattended):
 
     def test_one_watcher_at_a_time_and_a_dead_holder_is_taken_over(self):
         st = u.State(self.state)
-        st.lock.path.write_text(f"{os.getpid()}\n")  # held by a live process (this one, as another watcher)
+        st.lock.path.write_text(f"{os.getppid()}\n")  # held by another live process
         self.alert()
         out = self.watch()
         self.assertEqual(out.notes, ["another watcher holds the lock; nothing done"])

@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .audit import Audit
-from .evidence import IOC, LINE_REF, Store, numbered
+from .evidence import IOC, LINE_REF, Store, numbered, split_lines
 from .model import Call, ModelError, Reply
 from .policy import Quiver
 from .review import (Review, agreement, confidence, gaps_note, merge_report, report_names, review, second_opinion)
@@ -182,7 +182,7 @@ class Runner:
             if not s.tree:
                 continue
             lines = [(f"{r.id}:L{n}", line) for r in run.evidence.records.values() if r.intact()
-                     for n, line in enumerate(r.text.splitlines(), 1) if s.matches(line)]
+                     for n, line in enumerate(split_lines(r.text), 1) if s.matches(line)]
             if lines:  # the line with the most of this skill's triggers stands for it
                 best = max(lines, key=lambda x: sum(tr.lower() in x[1].lower() for tr in s.triggers))
                 found.append((len(lines), s, best))

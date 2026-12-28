@@ -93,7 +93,7 @@ def entries(path: str | Path) -> list[dict]:
     """Every whole line, in order; one a crash cut short is left out (`verify` reports it)."""
     out = []
     if Path(path).is_file():
-        for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in Path(path).read_text(encoding="utf-8", errors="replace").split("\n"):  # splitlines() breaks at U+2028 too
             with contextlib.suppress(ValueError):
                 out.append(json.loads(line))
     return out
@@ -105,7 +105,7 @@ def verify(path: str | Path) -> tuple[bool, str]:
     if not path.is_file():
         return True, "no audit log yet"
     prev, n, damaged = GENESIS, 0, []
-    with path.open(encoding="utf-8") as f:
+    with path.open(encoding="utf-8", errors="replace") as f:
         for n, line in enumerate(f, 1):
             try:
                 entry = json.loads(line)

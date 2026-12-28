@@ -273,6 +273,7 @@ def launch(argv_run: list[str], control: str, *, timeout: float = 8.0) -> tuple[
         except (ValueError, OSError, KeyError, TypeError):
             pass
         os.unlink(control)
+    Path(control + ".stop").unlink(missing_ok=True)  # Windows: left by a supervisor that died first, it would stop this one
     errlog = control + ".err"
     detach = {"creationflags": 0x00000008 | 0x00000200} if WINDOWS else {"start_new_session": True}
     with open(errlog, "wb") as err:

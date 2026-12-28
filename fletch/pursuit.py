@@ -41,6 +41,7 @@ from pathlib import Path
 from . import cases
 from . import journal as J
 from . import notify as N
+from .evidence import split_lines
 from .model import ModelError, split_thinking
 from .provenance import find, tokens
 from .review import CORE_SECTIONS, split_sections
@@ -55,6 +56,7 @@ INDICATOR_KINDS = ("ip", "domain", "hash")
 MAX_INDICATORS = 8
 SEEN_LINES, SEEN_CHARS = 16, 200  # log lines holding an indicator that the second key is shown
 MAX_TARGETS = 5
+MORE = re.compile(r"note: (\d{1,12}) lines match; .*")  # the last line of a search that found more than it shows
 OUTPUT_CHARS = 1500
 
 
@@ -267,8 +269,8 @@ class Pursuit:
                     continue
                 if status != "ok":
                     continue
-                hits = [ln for ln in text.splitlines() if find(value, kind, [("x", ln)])]
-                counts[f"{src['tool']}:{json.dumps(args, sort_keys=True)}"] = len(hits)
+                hits = [ln for ln in split_lines(text) if find(value, kind, [("x", ln)])]
+                counts[f"{src['tool']}:{json.dumps(args, sort_keys=True)}"] = _matches(text, len(hits))
                 seen.setdefault(value, []).extend(ln.strip()[:SEEN_CHARS] for ln in hits)
                 for ln in hits:
                     for h in tokens(ln, "host"):
@@ -493,18 +495,7 @@ class Pursuit:
             self.j("action", id=a["id"], state="refused", result=f"held during its notice: {why}")
             st.log("held", case=self.case, tool=tool.name, args=args, why=why)
             raise Pause(why)
-        self.j("action", id=a["id"], state="started")
-        try:
-            status, ran, _ = self.registry().call(tool.name, args, frozenset({tool.name}))
-        except (ToolError, ScopeViolation) as exc:
-            status, ran = "failed", str(exc)
-        self.j("action", id=a["id"], state="done", result=ran[:OUTPUT_CHARS])
-        self.note("pursue_action", tool=tool.name, args=args, status=status)
-        self.settle(tool.settle)
-        ok, text = self.check(tool.name, args)  # even when the tool failed: one that timed out may have done its work
-        state = ("verified" if ok and status == "ok" else "failed" if ok is False and status != "ok" else "unverified")
-        self.j("action", id=a["id"], state=state, result=text[:OUTPUT_CHARS])
-        self.note("pursue_verify", tool=tool.name, args=args, ok=bool(ok))
+        status, ran, ok, text = self.carry_out(a["id"], tool, args, self.registry())
         if status != "ok":
             effect = {True: "yet its check shows it in effect", False: "and its check shows no effect",
                       None: "and its check could not tell whether it took effect"}[ok]
@@ -512,6 +503,27 @@ class Pursuit:
         if not ok:
             raise Pause(f"{shown} ran but its check does not show it in effect: {text[:160]}")
         return ""
+
+    def carry_out(self, aid: str, tool, args: dict, reg: Registry) -> tuple[str, str, bool | None, str]:
+        """Run an action whose intent is in the journal, then check it: (status, output, whether it shows in effect, what
+        the check said). Also for an action a person approved from the queue, so release covers that one too."""
+        self.j("action", id=aid, state="started")
+        try:
+            status, ran, _ = reg.call(tool.name, args, frozenset({tool.name}))
+        except (ToolError, ScopeViolation) as exc:
+            status, ran = "failed", str(exc)
+        self.j("action", id=aid, state="done", result=ran[:OUTPUT_CHARS])
+        self.note("pursue_action", tool=tool.name, args=args, status=status)
+        if not tool.verify:
+            if status != "ok":
+                self.j("action", id=aid, state="unverified")
+            return status, ran, None, f"{tool.name} has no verify check"
+        self.settle(tool.settle)
+        ok, text = self.check(tool.name, args)  # even when the tool failed: one that timed out may have done its work
+        state = ("verified" if ok and status == "ok" else "failed" if ok is False and status != "ok" else "unverified")
+        self.j("action", id=aid, state=state, result=text[:OUTPUT_CHARS])
+        self.note("pursue_verify", tool=tool.name, args=args, ok=ok)
+        return status, ran, ok, text
 
     def settle(self, seconds: float) -> None:
         """Wait before a check means anything, still listening for STOP: a person stopping it now should not wait."""
@@ -526,7 +538,7 @@ class Pursuit:
         if tool is None or not tool.verify:
             return None, f"{tool_name} has no verify check"
         vtool, vargs, pattern, flip = tool.verify_call(args)
-        reg = Registry(self.op.tools, self.op.root, self.op.levels[self.plan.get("temperament") or "low"],
+        reg = Registry(self.op.tools, self.op.root, self.op.levels[self.plan.get("temperament") or ""],
                        scope=self.op.scope)
         reg.on_call = lambda rec: self.st.log("tool", **rec, approval_by="pursuit-check", case=self.case)
         try:
@@ -580,8 +592,8 @@ class Pursuit:
         done = {(a.tool, a.target) for a in ran}
         left = [f"{a['tool']} on {t}" for t in self.targets for a in self.plan["actions"] if (a["tool"], t) not in done]
         self.note("pursue_contained", actions=len(ran), targets=self.targets, not_done=left, rehearsal=self.rehearse,
-                  queued=ran[0].state == "queued")
-        if ran[0].state != "verified":
+                  queued=not any(a.state == "verified" for a in ran) and not self.rehearse)
+        if not any(a.state == "verified" for a in ran):
             self.j("closed", why="rehearsal" if self.rehearse else "every action queued for a person")
             return "closed"
         self.j("contained", targets=self.targets, counts=self.c.scope_counts)
@@ -610,7 +622,7 @@ class Pursuit:
                 status, text, _ = reg.call(name, args, frozenset({name}))
                 value = next((args[s["value"]] for s in p.sources if s["tool"] == name and s["value"] in args), "")
                 kind = next((k for v, k in self.indicators() if v == value), "ip")
-                n = sum(1 for ln in text.splitlines() if find(value, kind, [("x", ln)])) if status == "ok" else before
+                n = _matches(text, sum(1 for ln in split_lines(text) if find(value, kind, [("x", ln)]))) if status == "ok" else before
                 counts[key] = n
                 if n > before:
                     drifted.append(f"{value} has {n - before} new line(s) in {name} {args}")
@@ -632,6 +644,12 @@ class Pursuit:
             self.notify("reminder", {"hours": hours, "in_effect": [{"tool": a.tool, "args": a.args}
                                                                    for a in self.c.in_effect()],
                                      "release": f"fletch case release {self.case}"})
+
+
+def _matches(text: str, shown: int) -> int:
+    """How many lines a search found: what it says itself when it shows only some, or new ones past its limit go unseen."""
+    said = MORE.fullmatch(split_lines(text)[-1]) if text.strip() else None
+    return max(shown, int(said.group(1))) if said else shown
 
 
 def _indicator_shaped(tok: str, kind: str, quote: str) -> bool:
@@ -665,18 +683,17 @@ def _aid() -> str:
 def release(op, state: Path, case: str, *, only: str = "", who: str = "operator") -> list[str]:
     """Undo what a case did, newest first, each undo checked. Rule `auto` actions of the run are included."""
     st = State(state)
-    c = J.replay(st.root, case)
-    todo = sorted((a for a in c.in_effect() if not only or a.id == only), key=lambda a: a.done_at, reverse=True)
-    if only and not todo:
-        raise PursuitError(f"case {case} has no action {only} in effect (see `fletch case show {case} --plan`)")
     if st.stop.exists():
         raise PursuitError("state/STOP is set: remove it before releasing (release runs tools too)")
     lock = Lock(cases.case_dir(st.root) / f"{case}.lock")
     if not lock.acquire(wait=10):
         raise PursuitError(f"case {case} is busy (a pursuit or another release is running); try again")
     out = []
-    with lock:
+    with lock:  # read inside it: another release may just have undone some of this
         eng = Pursuit(op, st, None, None, case, None, None)
+        todo = sorted((a for a in eng.c.in_effect() if not only or a.id == only), key=lambda a: a.done_at, reverse=True)
+        if only and not todo:
+            raise PursuitError(f"case {case} has no action {only} in effect (see `fletch case show {case} --plan`)")
         for a in todo:
             undo = op.tools.get(a.undo or getattr(op.tools.get(a.tool), "undo", ""))
             level = op.levels.get(eng.plan.get("temperament") or a.temperament or "high") \

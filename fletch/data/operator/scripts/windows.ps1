@@ -489,7 +489,9 @@ $Actions['stop-process'] = {
     $x = Get-CimInstance Win32_Process -Filter "ProcessId=$id"
     if (-not $x) { "process $id is not running on $Me"; return }
     if (($x.Name -replace '(?i)\.exe$', '') -ne $name) { throw "refused: process $id is $($x.Name), not $name. Process ids are reused: look again" }
-    if ($id -le 4 -or $name -match '^(System|Registry|Secure System|Memory Compression|smss|csrss|wininit|winlogon|services|lsass|lsaiso|svchost|MsMpEng|NisSrv|MsSense|SenseIR|Sysmon(64)?|wsmprovhost)$') { throw "refused: $name is part of Windows or its security" }
+    # Protected by name, unless it runs from a folder the real ones never use: malware likes to be called svchost.exe
+    $planted = $x.ExecutablePath -match '(?i)^[a-z]:\\(Users|ProgramData(?!\\Microsoft\\Windows Defender))\\|\\(Temp|Tasks|Tracing|Perflogs|\$Recycle\.Bin)\\'
+    if ($id -le 4 -or (-not $planted -and $name -match '^(System|Registry|Secure System|Memory Compression|smss|csrss|wininit|winlogon|services|lsass|lsaiso|svchost|MsMpEng|NisSrv|MsSense|SenseIR|Sysmon(64)?|wsmprovhost)$')) { throw "refused: $name is part of Windows or its security" }
     if ($p.Remote -eq $false) {                  # never stop the harness, or the shell it was started from
         $up = $PID; for ($i = 0; $i -lt 32 -and $up; $i++) {
             if ($up -eq $id) { throw "refused: process $id is running Fletch" }
@@ -553,7 +555,7 @@ $Actions['disable-service'] = {
     if ($deps.Count) { throw "refused: running services depend on it: $(($deps | ForEach-Object { $_.Name }) -join ', ')" }
     $dir = Private-Store 'services'
     [ordered]@{ name = $s.Name; start = $s.StartMode; running = ($s.State -eq 'Running') } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dir "$($s.Name).json") -Encoding UTF8
-    Set-Service -Name $s.Name -StartupType Disabled
+    try { Set-Service -Name $s.Name -StartupType Disabled } catch { Remove-Item -LiteralPath (Join-Path $dir "$($s.Name).json"); throw }   # nothing done, nothing to undo
     Stop-Service -Name $s.Name -Force
     Row "stopped and disabled service on $Me" ([ordered]@{ Service = $s.Name; WasStart = $s.StartMode; CommandLine = $s.PathName })
 }
@@ -581,7 +583,7 @@ $Actions['disable-account'] = {
         if (-not $left.Count) { throw "refused: $($u.Name) is the last administrator of $Me" }
     }
     [ordered]@{ name = $u.Name; sid = "$($u.SID)"; when = (Stamp (Get-Date)) } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path (Private-Store 'accounts') "$($u.SID).json") -Encoding UTF8
-    Disable-LocalUser -SID $u.SID
+    try { Disable-LocalUser -SID $u.SID } catch { Remove-Item -LiteralPath (Join-Path (Private-Store 'accounts') "$($u.SID).json"); throw }
     "disabled local account $($u.Name) on ${Me}: no new logins"
     Get-Process -IncludeUserName | Where-Object { $_.UserName -eq "$Me\$($u.Name)" } | Select-Object -First 20 | ForEach-Object { Row 'note: still running as this account' ([ordered]@{ pid = $_.Id; Image = $_.Path }) }
 }

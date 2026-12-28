@@ -7,6 +7,7 @@ checks the effect from outside Fletch, and undoes it. unittest discovery does no
 
 import getpass
 import os
+import re
 import plistlib
 import shutil
 import socket
@@ -122,6 +123,36 @@ class Live(unittest.TestCase):
         self.call("stop_process", pid=p.pid, name=name)
         self.assertIsNotNone(p.wait(10))
         self.assertIn("refused", self.call("stop_process", "failed", pid=os.getpid(), name=name))
+
+    def test_a_borrowed_name_does_not_protect_a_process(self):
+        if MAC:  # it does not run a copy of its own programs
+            return
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        name = "svchost.exe" if WIN else "sshd"
+        shutil.copy(os.environ["SYSTEMROOT"] + r"\System32\PING.EXE" if WIN else os.path.realpath("/bin/bash"), folder / name)
+        p = subprocess.Popen([str(folder / name), *(["-n", "300", "127.0.0.1"] if WIN else ["-c", "read x"])], stdin=subprocess.PIPE,
+                             stdout=subprocess.DEVNULL)
+        self.addCleanup(p.stdin.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        time.sleep(1)
+        self.assertIsNone(p.poll())
+        self.call("stop_process", pid=p.pid, name=name)
+        self.assertIsNotNone(p.wait(10))
+        real = next(ln for ln in self.call("host_processes", text="svchost" if WIN else "journald").splitlines() if " pid=" in ln)
+        pid, image = re.search(r" pid=(\d+)", real).group(1), re.search(r'Image="([^"]+)"', real).group(1)
+        self.assertIn("refused", self.call("stop_process", "failed", pid=int(pid), name=image.replace("\\", "/").split("/")[-1]))
+
+    def test_a_file_that_comes_back_is_held_beside_the_first(self):
+        folder = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(shutil.rmtree, folder, True)
+        f = folder / "back.bin"
+        for text in ("one", "two"):
+            f.write_text(text)
+            self.call("quarantine_file", path=str(f))
+        self.call("restore_file", path=str(f))
+        self.assertEqual(f.read_text(), "two")
 
     def test_quarantine_and_restore(self):
         folder = Path(os.path.realpath(tempfile.mkdtemp()))

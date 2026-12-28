@@ -1,5 +1,12 @@
 # Upgrading
 
+## To 0.17.1
+
+Nothing has to change. In an operator folder made earlier, take the new `scripts/logs.py`, `scripts/posix.py` and
+`scripts/windows.ps1` from `fletch/data/operator`: a search now says how many lines matched when it shows only some,
+which is how a pursuit notices new activity past the limit. A source of your own that cuts its output should end with
+the same line, `note: 65 lines match; the first 20 are shown`.
+
 ## To 0.17
 
 Nothing has to change. To [tell a SIEM](siem.md) what the tools do, copy `siem.toml` from `fletch/data/operator`.

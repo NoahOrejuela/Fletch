@@ -16,10 +16,17 @@ IOC = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:[a-fA-F0-9]{64}|[a-fA-F0-9]{
 QUOTE_MARKS = str.maketrans({c: '"' for c in "'`\u2018\u2019\u201c\u201d"})
 
 
+def split_lines(text: str) -> list[str]:
+    """The lines of a tool's output, ended by a newline and by nothing else. str.splitlines() also breaks at U+2028, form
+    feeds and others: whoever chose a user name in a log could have made part of it look like a log line of its own."""
+    out = [ln.rstrip("\r") for ln in text.split("\n")]
+    return out[:-1] if out[-1] == "" else out
+
+
 def numbered(text: str) -> str:
     """Tool output as the model sees it: each line with its number, so it can cite `E3:L12` instead of copying the
     line out. Reading is cheap and writing is not (a CPU-served model reads ten times faster than it writes)."""
-    return "\n".join(f"L{i}: {ln}" for i, ln in enumerate(text.splitlines(), 1))
+    return "\n".join(f"L{i}: {ln}" for i, ln in enumerate(split_lines(text), 1))
 
 
 def norm(text: str) -> str:
@@ -46,7 +53,7 @@ class Record:
 
     def line(self, n: int) -> str:
         """Line n of the output, counted from 1 as the model was shown it; '' when there is none."""
-        lines = self.text.splitlines()
+        lines = split_lines(self.text)
         return lines[n - 1].strip() if 1 <= n <= len(lines) else ""
 
 
@@ -78,7 +85,7 @@ class Store:
 
     def ranges(self) -> str:
         """What there is to cite, for a refusal: an example line would be copied, whether it exists or not."""
-        return ", ".join(f"{r.id}:L1 to {r.id}:L{len(r.text.splitlines())}" for r in self.records.values()
+        return ", ".join(f"{r.id}:L1 to {r.id}:L{len(split_lines(r.text))}" for r in self.records.values()
                          if r.text.strip()) or "nothing yet: read the evidence first"
 
     def indicators(self) -> set[str]:
