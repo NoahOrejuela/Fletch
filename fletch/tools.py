@@ -87,7 +87,7 @@ class Tool:
                     raise ToolError(f"{self.name}: '{name}' is required")
                 v = spec["default"]
             if spec["type"] == "integer":
-                if isinstance(v, bool) or not isinstance(v, (int, str)) or not str(v).strip().lstrip("-").isdigit():
+                if isinstance(v, bool) or not isinstance(v, (int, str)) or not re.fullmatch(r"-?[0-9]{1,18}", str(v).strip()):
                     raise ToolError(f"{self.name}: '{name}' must be a whole number")
                 v = int(v)
                 lo, hi = spec.get("min", 1), spec.get("max", 10_000)
@@ -250,15 +250,17 @@ def run_command(argv: list[str], *, cwd: Path, env: dict, timeout: float) -> tup
                                 stderr=subprocess.STDOUT, start_new_session=True)
     except OSError as exc:
         return f"could not start {argv[0]}: {exc.strerror}", False
+    late = ""
     try:
         out, _ = proc.communicate(timeout=max(0.1, timeout))
     except subprocess.TimeoutExpired:
         _kill(proc)
-        proc.communicate()  # collect what is left so the pipe closes
-        return f"stopped after {timeout:.0f}s", False
+        out, late = proc.communicate()[0], f"[stopped after {timeout:.0f}s]"  # what it had said by then is kept
     text = out[:MAX_OUTPUT].decode("utf-8", errors="replace")
     if len(out) > MAX_OUTPUT:
         text += "\n[output cut]"
+    if late:
+        return f"{text.rstrip()}\n{late}".lstrip(), False
     if argv[0] == "grep" and proc.returncode == 1:  # grep's "no match" is an answer, not a failure
         return text or "no matching lines", True
     return text, proc.returncode == 0

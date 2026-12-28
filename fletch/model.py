@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -36,8 +37,9 @@ class Reply:
         m: dict = {"role": "assistant", "content": self.text}
         if self.calls:
             m["tool_calls"] = [{"id": c.id, "type": "function",
-                                "function": {"name": c.name, "arguments": c.raw or json.dumps(c.args or {})}}
-                               for c in self.calls]
+                                "function": {"name": c.name, "arguments":
+                                             "{}" if c.args is None else c.raw or json.dumps(c.args)}}
+                               for c in self.calls]  # never what was not JSON: llama.cpp answers 500 to it
         if self.reasoning:
             m["reasoning_content"] = self.reasoning  # some servers need it back to continue a tool call
         return m
@@ -61,9 +63,11 @@ def parse_reply(data: dict) -> Reply:
     try:
         msg = data["choices"][0]["message"]
     except (KeyError, IndexError, TypeError):
-        raise ModelError(f"the server's reply has no message: {str(data)[:300]}") from None
+        msg = None
+    if not isinstance(msg, dict):
+        raise ModelError(f"the server's reply has no message: {str(data)[:300]}")
     calls = []
-    for i, c in enumerate(msg.get("tool_calls") or []):
+    for i, c in enumerate(c for c in msg.get("tool_calls") or [] if isinstance(c, dict)):
         fn = c.get("function") or {}
         raw = fn.get("arguments") or "{}"
         try:
@@ -86,7 +90,7 @@ class Model:
         env = os.environ.get
         self.base_url = (base_url or env("FLETCH_BASE_URL", "http://localhost:8000/v1")).rstrip("/")
         self.name = name or env("FLETCH_MODEL", "")
-        self.api_key = api_key or env("FLETCH_API_KEY", "")
+        self.api_key = (api_key or env("FLETCH_API_KEY", "")).strip()
         self.max_tokens = max_tokens or int(env("FLETCH_MAX_TOKENS", "4096"))
         self.temperature = float(env("FLETCH_TEMPERATURE", "0.2")) if temperature is None else temperature
         self.timeout = timeout or float(env("FLETCH_TIMEOUT", "600"))
@@ -107,6 +111,8 @@ class Model:
             body["tools"] = tools
         headers = {"Content-Type": "application/json"}
         if self.api_key:
+            if not (self.api_key.isascii() and self.api_key.isprintable()):  # http.client would quote it in its error
+                raise ModelError("the API key holds a character that cannot be sent")
             headers["Authorization"] = f"Bearer {self.api_key}"
         last = ""
         for attempt in range(4):  # the first try and up to three retries, 2, 4 and 8 seconds apart
@@ -121,8 +127,8 @@ class Model:
                 last = f"HTTP {exc.code}: {exc.read(300).decode(errors='replace')}"
                 if exc.code < 500 and exc.code != 429:
                     break  # a request the server will never accept
-            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-                last = str(exc)
+            except (OSError, http.client.HTTPException, ValueError) as exc:  # not reached, cut off midway, or not JSON
+                last = str(exc) or type(exc).__name__
             if attempt < 3:
                 time.sleep(min(2 ** (attempt + 1), max(0.0, (self.until or float("inf")) - time.monotonic())))
         raise ModelError(f"the model server failed: {last}")

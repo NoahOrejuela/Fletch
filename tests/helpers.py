@@ -2,8 +2,9 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from fletch import config
+from fletch import config, pursuit
 from fletch.audit import Audit
 from fletch.model import Reply, ScriptedModel, call
 from fletch.policy import build_quiver
@@ -44,6 +45,9 @@ class OperatorCase(unittest.TestCase):
         self.root = self.tmp / "operator"
         shutil.copytree(DATA, self.root)
         self.state = self.tmp / "state"
+        settle = mock.patch.object(pursuit.Pursuit, "settle")  # the wait before a check: real seconds
+        settle.start()
+        self.addCleanup(settle.stop)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)

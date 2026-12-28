@@ -19,7 +19,7 @@ clock, sleep = time.monotonic, time.sleep  # the notice wait; tests replace them
 
 def sink(op, st: State, cfg: Config, rule: Rule | None, result_path: Path) -> None:
     """The operator's notifier: a tools.toml tool, so it is held to the same argument and program checks."""
-    level = op.levels.get(rule.temperament if rule else "low") or next(v for k, v in op.levels.items() if k)
+    level = op.levels[rule.temperament if rule else ""]
     level = dataclasses.replace(level, allow=frozenset(level.allow | {op.tools[cfg.sink].risk}))
     reg = Registry(op.tools, op.root, level, scope=op.scope, decide=lambda tool, args: True)
     try:

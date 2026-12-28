@@ -129,7 +129,8 @@ $ fletch follow edr-wks07
 - **See it first.** `fletch case rehearse ALERT.json` runs one alert through everything, the second key included, in a
   state folder of its own, with every change and probe checked and none run. `fletch case show ID --plan` gives the
   plan and each action's state, with the evidence line behind each value. `auto = false` in the pursue table does the
-  same planning and checking on real alerts, then queues each action for `fletch queue approve`.
+  same planning and checking on real alerts, then queues each action for `fletch queue approve`. An approved
+  action is checked, reminded about and released like one a pursuit ran itself.
 - **Crash safety.** The journal (`state/cases/ID.journal.jsonl`) records each action's intent before it runs. An
   action that started and never finished is checked with its verify tool on the next pass, never run again; if the
   check cannot tell, the case pauses, and release still covers the action. The same goes for a tool that fails or runs

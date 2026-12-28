@@ -48,15 +48,25 @@ class Scope:
         return _hit(value, self.names, self.nets)
 
     def protects(self, value: str) -> bool:
-        """Never named by an autonomous action: the operator's list, plus loopback and link-local addresses."""
-        try:
-            ip = ipaddress.ip_address(str(value).strip("[]"))
-            if ip.is_loopback or ip.is_link_local or ip.is_unspecified or \
-                    (ip.version == 6 and ip.ipv4_mapped is not None and ip.ipv4_mapped.is_loopback):
-                return True
-        except ValueError:
-            pass
-        return _hit(value, self.protect_names, self.protect_nets)
+        """Never named by an autonomous action: the operator's list, plus loopback and link-local addresses. A range is
+        protected when any part of it is: blocking 10.0.0.0/24 blocks the DNS server in it."""
+        net = _network(value)
+        if net is None:
+            return _hit(value, self.protect_names, ())
+        return any(net.version == n.version and net.overlaps(n) for n in (*NEVER, *self.protect_nets))
+
+
+NEVER = tuple(map(ipaddress.ip_network, ("127.0.0.0/8", "169.254.0.0/16", "0.0.0.0/32", "::1/128", "fe80::/10", "::/128")))
+
+
+def _network(value: str):
+    """An address or a range as a network (an IPv4 address written as IPv6 is its IPv4 one); None for a name."""
+    try:
+        net = ipaddress.ip_network(str(value).strip().strip("[]"), strict=False)
+    except ValueError:
+        return None
+    mapped = net.network_address.ipv4_mapped if net.version == 6 and net.prefixlen >= 96 else None
+    return ipaddress.ip_network((mapped, net.prefixlen - 96), strict=False) if mapped is not None else net
 
 
 def _entries(path: Path, key: str, values) -> tuple[list[str], list]:
@@ -144,6 +154,8 @@ def protected(scope: Scope | None, value: str, own: frozenset[str] = frozenset()
         return "it is protected (scope.toml protect, or a loopback or link-local address)"
     if scope is None and Scope((), ()).protects(v):
         return "it is a loopback or link-local address"
-    if v in own or v.split(".")[0] in own:
+    net = _network(v)
+    if v in own or v.split(".")[0] in own or (net is not None and any(
+            o is not None and o.version == net.version and o.subnet_of(net) for o in map(_network, own))):
         return "Fletch itself depends on it (this host, a model server, a decoy or the notifier)"
     return ""

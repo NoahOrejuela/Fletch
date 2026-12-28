@@ -68,7 +68,12 @@ def queue_decide(op: Operator, state: Path, qid: str, approve: bool, *, who: str
             raise UnattendedError(f"'{qid}' is already {rec.get('status')}")
         who = who or os.environ.get("USER") or os.environ.get("USERNAME") or "operator"
 
+        case = rec.get("alert", "")
+        planned = J.queued_as(st.root, case, qid) if case else None  # a pursuit's own; a rule's is new to the journal
+
         def close(status: str, note: str) -> str:
+            if planned is not None and status not in ("approved", "failed"):
+                J.append(st.root, case, "action", id=planned.id, state="refused", result=f"{status}: {note[:200]}")
             rec.update(status=status, decided=iso(time.time()), decided_by=who, note=note[:2000])
             write_json(path, rec)
             st.log(f"queue_{status}", case=rec.get("alert", ""), id=qid, tool=rec["tool"], args=rec["args"], by=who,
@@ -88,11 +93,24 @@ def queue_decide(op: Operator, state: Path, qid: str, approve: bool, *, who: str
         if t is None:
             return close("refused", f"temperament '{rec.get('temperament')}' no longer exists; nothing was run")
         reg = Registry(op.tools, op.root, t, scope=op.scope, decide=lambda tool, args: True)
-        reg.on_call = lambda call: st.log("tool", **call, approval_by=who, queue_id=qid, case=rec.get("alert", ""))
+        reg.on_call = lambda call: st.log("tool", **call, approval_by=who, queue_id=qid, case=case)
         try:
-            status, text, _ = reg.call(rec["tool"], rec["args"], frozenset({rec["tool"]}))
+            if (tool := op.tools.get(rec["tool"])) is None:
+                raise ToolError(f"no tool named '{rec['tool']}'")
+            tool.argv(rec["args"])
+            reg.check_scope(tool, rec["args"])
         except (ToolError, ScopeViolation) as exc:
             return close("refused", f"refused before running: {exc}")
+        aid = planned.id if planned is not None else "Q" + uuid.uuid4().hex[:8]
+        if planned is None:
+            J.append(st.root, case, "action", id=aid, tool=tool.name, args=rec["args"], source="person", state="approved",
+                     disruptive=tool.disruptive, undo=tool.undo, temperament=rec["temperament"])
+        busy = Lock(cases.case_dir(st.root) / f"{case}.lock")  # so the watcher does not take it for a run that died midway
+        busy.acquire(wait=1)  # and when a pursuit holds it for minutes, a person's yes still goes ahead
+        with busy:
+            status, text, ok, check = Pursuit(op, st, None, None, case, None, None).carry_out(aid, tool, rec["args"], reg)
+        if tool.verify and not ok:
+            text += ("\nit could not be checked: " if ok is None else "\nits check does not show it in effect: ") + check
         return close("approved" if status == "ok" else "failed", text)
 
 
@@ -271,9 +289,13 @@ def _lebel_alerts(op: Operator, cfg: Config, st: State, led: dict, out: Pass) ->
     bait taken at one decoy and used at another. Read from where the last pass stopped; the first pass only marks
     the end of the file, so old telemetry is never replayed. A rotated or truncated file is read from its start."""
     log = lebel_log(op, cfg)
-    if log is None or not log.is_file():
+    if log is None:
         return
     pos = led.setdefault("lebel", {})
+    if not log.is_file():
+        if pos.get("path") != str(log):  # no decoy has run yet: when one does, its first hit is news, not history
+            led["lebel"] = {"path": str(log), "ident": "", "offset": 0}
+        return
     stat = log.stat()
     ident = f"{stat.st_dev}:{stat.st_ino}"
     if pos.get("path") != str(log):
@@ -328,33 +350,33 @@ def _pursuits(op: Operator, st: State, cfg: Config, led: dict, out: Pass, make_m
     """Each pass, before new alerts: an action a stop left half-done is checked (never run again); a resumed or
     interrupted pursuit carries on; a contained case is checked again and, while it stays contained, reminds."""
     for c in J.every(st.root):
-        if c.plan.get("rehearsal"):
+        started = any(a.state == "started" for a in c.actions.values())
+        if c.plan.get("rehearsal") or not (started or c.state == "pursuing" or (c.plan and c.in_effect())):
             continue
-        rule = _rule_named(cfg, c.plan.get("rule", "")) if c.plan else None
-        try:
-            if c.state != "pursuing" and any(a.state == "started" for a in c.actions.values()):
-                Pursuit(op, st, cfg, rule, c.id, None, None).recover()
-            if c.state == "pursuing":
-                if rule is None or rule.pursue is None:
-                    Pursuit(op, st, cfg, rule, c.id, None, None).pause(
-                        f"rule '{c.plan.get('rule')}' or its pursue table is gone")
-                    continue
-                eng = Pursuit(op, st, cfg, rule, c.id, make_model(), make_verifier() if make_verifier else None)
-                lock = Lock(cases.case_dir(st.root) / f"{c.id}.lock")
-                if lock.acquire(wait=5):
-                    with lock:
-                        out.notes.append(f"pursuit {c.id}: {eng.run()}")
-            elif c.state in ("contained", "paused") and c.plan:
-                eng = Pursuit(op, st, cfg, rule, c.id, None, None)
-                if c.state == "contained":
-                    eng.recheck()
-                eng.remind()
-        except Exception as exc:  # noqa: BLE001 - one case must not stop the watcher
-            why = f"pursuit error: {type(exc).__name__}: {exc}"[:300]
-            st.log("problem", case=c.id, text=why, by="code")
-            if c.state == "pursuing":  # for a person, not to fail again on every pass
-                with contextlib.suppress(Exception):
-                    Pursuit(op, st, cfg, rule, c.id, None, None).pause(why)
+        lock = Lock(cases.case_dir(st.root) / f"{c.id}.lock")
+        if not lock.acquire(wait=1):
+            continue  # a person is releasing it right now: the next pass looks again
+        with lock:
+            rule = _rule_named(cfg, c.plan.get("rule", "")) if c.plan else None
+            eng = Pursuit(op, st, cfg, rule, c.id, None, None)  # reads the case again, now that nobody else changes it
+            try:
+                if eng.c.state != "pursuing":
+                    eng.recover()
+                    if eng.c.state == "contained":
+                        eng.recheck()
+                    if eng.plan:
+                        eng.remind()
+                elif rule is None or rule.pursue is None:
+                    eng.pause(f"rule '{c.plan.get('rule')}' or its pursue table is gone")
+                else:
+                    eng.model, eng.verifier = make_model(), make_verifier() if make_verifier else None
+                    out.notes.append(f"pursuit {c.id}: {eng.run()}")
+            except Exception as exc:  # noqa: BLE001 - one case must not stop the watcher
+                why = f"pursuit error: {type(exc).__name__}: {exc}"[:300]
+                st.log("problem", case=c.id, text=why, by="code")
+                if eng.c.state == "pursuing":  # for a person, not to fail again on every pass
+                    with contextlib.suppress(Exception):
+                        eng.pause(why)
 
 
 def rehearse(op: Operator, alert_file: Path, state: Path, make_model: Callable, make_verifier: Callable | None, *,

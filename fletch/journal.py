@@ -36,8 +36,9 @@ def append(root: Path, case: str, event: str, /, **fields) -> dict:
     t = time.time()
     rec = {"t": iso(t), "ts": t, "event": event, **fields}
     p = path(root, case)
-    with open(p, "a", encoding="utf-8") as f:
-        f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+    with open(p, "a+b") as f:
+        torn = f.seek(0, os.SEEK_END) and f.seek(-1, os.SEEK_END) >= 0 and f.read(1) != b"\n"  # a crash cut a line short:
+        f.write((("\n" if torn else "") + json.dumps(rec, ensure_ascii=False, default=str) + "\n").encode())  # not this one too
         f.flush()
         os.fsync(f.fileno())
     return rec
@@ -171,6 +172,11 @@ def open_on(state: Path, host: str) -> Case | None:
                                 or host.lower() in [t.lower() for t in c.plan.get("targets", [])]):
             return c
     return None
+
+
+def queued_as(state: Path, case: str, qid: str) -> Action | None:
+    """The case's action that waits for a person under this queue id."""
+    return next((a for a in replay(state, case).actions.values() if a.state == "queued" and a.result == qid), None)
 
 
 def every(state: Path) -> list[Case]:

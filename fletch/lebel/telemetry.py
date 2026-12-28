@@ -22,6 +22,7 @@ is 0: someone connected and sent nothing a decoy could parse).
 from __future__ import annotations
 
 import asyncio
+import errno
 import gzip
 import hashlib
 import json
@@ -35,6 +36,7 @@ BOOKKEEPING = ("telemetry_capped", "count")
 NOT_TOUCHES = LIFECYCLE + BOOKKEEPING
 URGENT = ("hit", "autoscuttle") + LIFECYCLE  # written without waiting for the batch
 FLUSH_AFTER, BATCH = 0.2, 256
+KEEP = 4096  # lines kept while the disk refuses them
 GENESIS = "0" * 16
 
 
@@ -79,7 +81,13 @@ class Telemetry:
         self.capped, self.minute, self.count = False, "", 0
         self._timer = None
         self.urgent = False  # set by a caller to have the next write go out at once (e.g. an intel match)
+        self.failed = False  # the last write did
+        self.wrote = False  # once: a log that never could be written stops the hive at its start
         os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+        self._resume()
+
+    def _resume(self) -> None:
+        """Take the chain up from what the file really holds: at the start, and after a write that failed."""
         last = last_line(self.path)
         self.head, self.head_full = GENESIS, ""
         if last:  # continue the chain of a file written before; only an older, unchained file starts a new one
@@ -115,6 +123,17 @@ class Telemetry:
         if not self.buf and not (counts and self.count):
             return
         pending, self.buf = self.buf, []
+        try:
+            self._write(pending, counts)
+            self.wrote, self.failed = True, False
+        except OSError:  # a full disk, say: the decoys go on, and these lines are tried again with the next
+            if not self.wrote:
+                raise
+            self.buf, self.failed = pending[-KEEP:], True
+
+    def _write(self, pending: list[tuple[dict, bool]], counts: bool) -> None:
+        if self.failed:  # it may have left half a line
+            self._resume()
         fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o640)
         try:
             size = os.fstat(fd).st_size
@@ -159,8 +178,9 @@ class Telemetry:
                 emit(rec, line)
             if counts:
                 close_count()
-            if out:
-                os.write(fd, "".join(out).encode("ascii"))
+            data = "".join(out).encode("ascii")
+            if data and os.write(fd, data) != len(data):  # a disk that fills up takes part of it
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
         finally:
             os.close(fd)
 
