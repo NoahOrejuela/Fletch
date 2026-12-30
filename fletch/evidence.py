@@ -72,9 +72,15 @@ class Store:
         rid = str(rid or "").strip().upper()
         return self.records.get(rid if rid.startswith("E") else f"E{rid}")
 
+    def refs(self, text: str) -> list[str]:
+        """The lines a text cites, as it names them. With none named, a record of one line stands for that line: [E5]."""
+        named = [m.group(0) for m in LINE_REF.finditer(text)]
+        return named or [f"{r.id}:L1" for n in dict.fromkeys(REF.findall(text))
+                         if (r := self.get(f"E{n}")) and len(split_lines(r.text)) == 1]
+
     def resolve(self, ref: str) -> tuple[str, int, str]:
         """(record id, line number, line) for a reference like E3:L12, or ('', 0, '') when it names nothing real."""
-        m = LINE_REF.search(str(ref or ""))
+        m = LINE_REF.search(next(iter(self.refs(str(ref or ""))), ""))
         if not m:
             return "", 0, ""
         rec = self.get(f"E{m.group(1)}")

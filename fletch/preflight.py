@@ -165,7 +165,7 @@ def server(model, *, label: str = "model", var: str = "FLETCH", context_chars: i
         if smaller >= MIN_CHARS:
             fix += f"; or run with --context-chars {smaller // 1000 * 1000} (less evidence per stage)"
         out.append(Check("warn", f"{label}: context window {ctx} tokens ({where}); a stage needs about {need} "
-                                 f"(--context-chars {context_chars}): longer prompts are cut off without an error",
+                                 f"(--context-chars {context_chars}): longer prompts are refused, or cut off without an error",
                          fix))
     elif ctx:
         out.append(Check("ok", f"{label}: context window {ctx} tokens ({where})"))

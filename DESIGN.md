@@ -168,7 +168,12 @@ the paper's P6, scope is code. A prompt may still describe it.
 ## Other 0.2 controls
 
 - **Wrap-up at 15%.** When 15% of the run's steps or time is left, the model is told once to finish, and handoffs
-  are refused from then on.
+  are refused from then on. For a slow model it comes sooner: with less time left than twice its slowest reply.
+- **A full context.** When the server refuses a prompt as too long, the oldest outputs are dropped to fit the window it
+  names, and the run goes on. A second time closes the tools and asks for the report. The same goes for time that runs
+  out in the middle of a reply: evidence already gathered always gets a report asked of it.
+- **Reports as models write them.** A report written beside a tool call stands when the model then points back to it. A
+  repair with fewer Evidence bullets than before adds to the good ones. `[E5]` is enough for a record of one line.
 - **Secret redaction.** A value passed to a tool through `env` that the tool prints back becomes `$SECRET_n` before
   the model, the run record or the audit log sees it.
 - **Shadow mode** (`--shadow`). Change and probe calls go through every check, scope included, and are recorded,
@@ -453,7 +458,8 @@ a change that may have happened is treated as if it did.
 | 0.14 | Lines cited by number, `record_evidence`, section repairs, `read_first`, `Check:` patterns on questions, tree-aware second opinion skipped when the path fails, `case_history`, speed in `run_end`. |
 | 0.13 | Pursuit: the gate, scope, preserve, contain, verify, the eleven-step action pipeline, a second-key model, caps and drift, rechecks for returned activity; the case journal with crash recovery, `case release` and `show --plan`; rule actions journaled; `case rehearse`; `report_problem` in unattended runs; attach a second alert to an open case; doctor reminders. |
 | next | Escalation and a vetted tool catalog for confident suspicious verdicts. |
-| 0.17.1 (this) | Fixes from rereading all of the code: approved actions are in the journal, so release undoes them; a range that holds a protected address is protected; one meaning of "a line" everywhere, so a log value cannot pass for a line of its own. |
+| 0.17.2 (this) | From running Qwen 4 on a machine far too small for it: a run that outgrows the context window or the clock still ends in a report, and a good report is not marked down for its layout. |
+| 0.17.1 | Fixes from rereading all of the code: approved actions are in the journal, so release undoes them; a range that holds a protected address is protected; one meaning of "a line" everywhere, so a log value cannot pass for a line of its own. |
 | 0.17 | `fletch siem`: Splunk, Elastic and Wazuh are told what the tools did, from the audit log, each with its own place in it; a break in the hash chain is itself an alert. |
 | 0.16 | Tools for real hosts: evidence and undoable responses on Windows, Linux and macOS under one set of names, IAM checks (host, Active Directory, AWS), a watched connection audit, `hosts.toml`; tested on real runners. A pursuit no longer waits on DNS for its own name. |
 | 0.15.1 | From running on a range: the second key sees the log lines found for the value it judges; "not this family" is unknown, not benign, with lint to keep it so; every unknown goes to a person. |

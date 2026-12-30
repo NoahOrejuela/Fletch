@@ -80,8 +80,8 @@ class Repairs(OperatorCase):
 
     def test_merge_takes_a_reply_without_headers_whole_and_adds_new_sections(self):
         names = ("Summary", "Evidence", "Verdict", "Next steps", "Path")
-        self.assertEqual(merge_report("Summary: a\nVerdict: benign", "plain text", names), "plain text")
-        merged = merge_report("Summary: a\nVerdict: benign", "Path: Q1 no -> B1", names)
+        self.assertEqual(merge_report("Summary: a\nVerdict: benign", "plain text", names, Store()), "plain text")
+        merged = merge_report("Summary: a\nVerdict: benign", "Path: Q1 no -> B1", names, Store())
         self.assertEqual(merged, "Summary: a\nVerdict: benign\nPath: Q1 no -> B1")
 
 

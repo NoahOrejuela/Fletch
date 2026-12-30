@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .evidence import IOC, LINE_REF, REF, Store, norm, split_lines
+from .evidence import IOC, REF, Store, norm, split_lines
 from .policy import CONFIDENCE
 from .skills import Skill
 
@@ -54,7 +54,7 @@ def evidence_lines(report: str, sections) -> list[str]:
         if _header("Evidence").match(line):
             inside = True
             rest = _header("Evidence").sub("", line, count=1).strip()
-            if rest:
+            if REF.search(rest):  # "Evidence: [E1:L2] ...", not "Evidence (revised)"
                 out.append(rest)
             continue
         if inside and any(h.match(line) for h in others):
@@ -197,7 +197,7 @@ def review(report: str, skill: Skill, store: Store, task: str) -> Review:
         r.gaps.append("missing sections: " + ", ".join(r.missing_sections))
     lines: set[str] = set()
     for n, bullet in enumerate(evidence_lines(report, sections), 1):
-        refs = [m.group(0) for m in LINE_REF.finditer(bullet)]
+        refs = store.refs(bullet)
         found = [f for f in map(store.resolve, refs) if f[0]]
         if not refs:
             r.gaps.append(f"Evidence bullet {n} cites no line: start it with the record and the L number shown beside "
@@ -237,7 +237,7 @@ def split_sections(report: str, names: tuple[str, ...]) -> list[tuple[str, str]]
     return [(n, "\n".join(ls)) for n, ls in out]
 
 
-def merge_report(old: str, new: str, names: tuple[str, ...]) -> str:
+def merge_report(old: str, new: str, names: tuple[str, ...], store: Store) -> str:
     """A repair that rewrites only some sections, laid over the report it fixes. A reply with no section headers is
     taken whole. A small model writes about ten times slower than it reads: rewriting a whole report to fix one
     Path line costs minutes on a CPU."""
@@ -245,6 +245,12 @@ def merge_report(old: str, new: str, names: tuple[str, ...]) -> str:
     if not old.strip() or len(fresh) <= 1:
         return new
     given = {n: t for n, t in fresh if n}
+    if "Evidence" in given:  # one corrected bullet, as gaps_note allows, stands beside the good ones it did not repeat
+        was, now = evidence_lines(old, names), evidence_lines(new, names)
+        said = {f[:2] for b in now for f in map(store.resolve, store.refs(b))}
+        cites = [(b, {f[:2] for f in map(store.resolve, store.refs(b)) if f[0]}) for b in was]
+        if now and len(now) < len(was):
+            given["Evidence"] = "\n".join([given["Evidence"].rstrip(), *(f"- {b}" for b, c in cites if c and not c & said), ""])
     before = split_sections(old, names)
     out = [before[0][1]] if before[0][1].strip() else []
     for n, t in before[1:]:

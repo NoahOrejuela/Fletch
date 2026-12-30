@@ -1,5 +1,11 @@
 # Upgrading
 
+## To 0.17.2
+
+Nothing has to change. A run whose prompt outgrows the model's context window no longer ends without a report: Fletch
+drops the oldest outputs and goes on, and if it fills up again asks for the report. It still pays to give the server the
+context that `fletch doctor` asks for, since a model that cannot see an output has to work from what it noted.
+
 ## To 0.17.1
 
 Nothing has to change. In an operator folder made earlier, take the new `scripts/logs.py`, `scripts/posix.py` and

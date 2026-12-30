@@ -61,7 +61,7 @@ KINDS = {
     "unattended_lebel_start": ("health", "low"), "unattended_sink": ("health", "low"),
     "audit_broken": ("health", "critical"), "audit_damaged": ("health", "medium"), "siem_test": ("health", "info"),
     **{k: ("narrative", "info") for k in ("run_start", "stage", "intent", "handoff", "handoff_refused", "record_evidence", "stall",
-                                          "stall_stop", "wrap_up", "report_gaps", "pursue_phase", "pursue_check")},
+                                          "stall_stop", "wrap_up", "context_full", "report_gaps", "pursue_phase", "pursue_check")},
 }
 
 
