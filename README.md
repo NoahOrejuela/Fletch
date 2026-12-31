@@ -43,7 +43,7 @@ trust the verdict.
 - **Incident reports.** Timeline, indicators, ATT&CK techniques, and the agentic attack frameworks the evidence points
   to.
 - **Decoys.** Fake HTTP, Redis, FTP, SSH and Kubernetes services that record every touch. No model needed.
-- **A benchmark.** 18 graded scenarios, attacks and lookalikes that are not, to see whether your model is up to it.
+- **A benchmark.** 20 graded scenarios, attacks and lookalikes that are not, to see whether your model is up to it.
 - **Nothing to install but Python.** Standard library only, on Linux, macOS and Windows.
 
 ## Quickstart

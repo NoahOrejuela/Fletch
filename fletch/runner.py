@@ -424,7 +424,7 @@ class Runner:
                     return None
                 messages.append({"role": "user", "content": note})
                 continue
-            if read_verdict(reply.text) and has_section(reply.text, "Evidence"):
+            if whole := bool(read_verdict(reply.text)) and has_section(reply.text, "Evidence"):
                 stage.draft = reply.text.strip()  # a whole report beside its calls: "the report above" may point back to it
             if reply.text.strip():  # what the model said beside its calls: logged as its words, never as fact
                 stage.events.append({"kind": "text", "text": reply.text.strip()[:2000]})
@@ -449,6 +449,12 @@ class Runner:
                 return self.close(run, stage, skill, messages, "scope", "That call named an asset outside the engagement "
                                   "scope. The run is stopped for human review. Write your final report now from the "
                                   "evidence you have, and say what you tried.")
+            if whole and skill.kind != "router" and all(c.name == "handoff" for c in reply.calls):
+                # it finished, then asked for one skill more and was refused: the report is the answer, not the question
+                if (note := self.take_report(run, stage, skill, stage.draft, deadline)) == "":
+                    return None
+                messages.append({"role": "user", "content": note})
+                continue
             if stage.stalled and fails >= 2 * STALL_FAILURES:
                 self.log("stall_stop", skill=skill.name, fails=fails)
                 return self.close(run, stage, skill, messages, "stall", "The calls keep failing, so tools are closed for this "

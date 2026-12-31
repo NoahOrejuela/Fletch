@@ -14,7 +14,7 @@
 | `operator/siem.toml` | The [SIEMs](siem.md) that hear what the tools do. The starter names none. |
 | `operator/unattended.toml` | Unattended mode: rules that route alerts to runs, the tools each rule may run on its own and their bounds, budgets, expiries, the notifier. |
 
-The starter folder ships a `triage` router, five skills with a decision tree (`fruitshell`, `reverse-shell-relay`,
+The starter folder ships a `triage` router, six skills with a decision tree (`encoded-powershell`, `fruitshell`, `reverse-shell-relay`,
 `ssh-bruteforce`, `aspx-webshell`, `ransomware-llm`), `deception`, the general `ir-malware-host`, [tools for real hosts](host-tools.md),
 and example response tools that only print what they would do.
 

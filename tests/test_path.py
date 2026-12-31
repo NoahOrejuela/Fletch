@@ -53,7 +53,7 @@ class Tree(unittest.TestCase):
         self.assertEqual(parse(body.replace("B1  no sign of", "B1  benign: a listed")).lint(), [])
 
     def test_no_shipped_skill_answers_every_question_no_and_calls_it_benign(self):
-        for name in ("fruitshell", "reverse-shell-relay", "ransomware-llm", "ssh-bruteforce"):
+        for name in ("fruitshell", "encoded-powershell", "reverse-shell-relay", "ransomware-llm", "ssh-bruteforce"):
             tree, node = SKILLS[name].tree, SKILLS[name].tree.start
             while node[0] == "Q":
                 node = tree.nodes[node].edges["no"]

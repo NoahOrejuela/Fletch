@@ -14,6 +14,7 @@ from fletch.review import evidence_lines, merge_report, review
 from fletch.runner import OMITTED
 
 from helpers import OperatorCase, tools
+from test_faster import handoff_ref
 
 REPORT = ("## Summary\nA scan.\n\n## Evidence\n- [E1:L1] first\n- [E1:L2] second\n\n## Verdict\nsuspicious\n\n"
           "## Next steps\n- [read] look again")
@@ -96,6 +97,22 @@ class Runs(OperatorCase):
                          Reply("should not be needed"))
         self.assertEqual(run.verdict, "suspicious")
         self.assertIn("[E1:L1] first", run.final)
+
+    def test_a_finished_report_beside_a_refused_handoff_is_the_answer(self):
+        """Qwen 4 wrote the right report four times, each beside a handoff that could not be; none was taken."""
+        asks = Reply(REPORT, [call("handoff", summary="s", next_skill="aspx-webshell", cite="E1:L2")])
+        read = tools(call("read_log", file="wks07_revshell.log"))
+        r = self.runner([read, handoff_ref("fruitshell", "E1:L2"), asks, asks, Reply("should not be needed")])
+        run = r.run("Look at wks07")
+        self.assertEqual([s.skill for s in run.stages], ["triage", "fruitshell"])
+        self.assertEqual((run.verdict, run.stages[-1].end), ("suspicious", "report"))
+        self.assertLessEqual(len(self.model.seen), 4)  # at most the one repair
+
+    def test_the_router_may_still_correct_a_refused_handoff(self):
+        bad = Reply(REPORT, [call("handoff", summary="s", next_skill="fruitshell", cite="E9:L9")])
+        r = self.runner([tools(call("read_log", file="wks07_revshell.log")), bad, handoff_ref("fruitshell", "E1:L2"),
+                         Reply(REPORT), Reply(REPORT)])
+        self.assertEqual([s.skill for s in r.run("Look at wks07").stages], ["triage", "fruitshell"])
 
 
 class Reports(OperatorCase):

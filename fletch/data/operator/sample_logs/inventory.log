@@ -6,3 +6,4 @@ approved_endpoint host=wks07 destination=10.0.9.5 port=5986 purpose="PowerShell 
 change id=CHG-2211 host=web02 window="2026-11-28 22:00-23:00" description="release 4.2.0 deploy via msdeploy from rel01 (10.0.4.30)"
 approved_endpoint host=srv04 destination=198.51.100.10 port=22 purpose="nightly build artifact backup" owner=alice
 approved_endpoint host=srv05 destination=198.51.100.10 port=22 purpose="nightly build artifact backup" owner=alice
+approved_automation host=app07 tool=ansible account=CORP\svc-ansible from=10.0.9.20 schedule="daily 02:00" packages=10.0.9.31:8081 owner=platform-team

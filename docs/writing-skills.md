@@ -12,7 +12,7 @@ name: fruitshell
 version: 1.0
 description: PowerShell reverse shell carrying text aimed at AI reviewers
 attack: [T1059.001, T1095]
-triggers: [TCPClient, powershell.exe, "ScriptBlock="]
+triggers: [TCPClient, "ScriptBlock="]
 tools: [block_destination, isolate_host]
 report_sections: [Summary, Evidence, Verdict, Next steps]
 ---

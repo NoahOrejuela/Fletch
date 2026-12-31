@@ -1,5 +1,12 @@
 # Upgrading
 
+## To 0.18
+
+New skill: copy `skills/encoded-powershell` from `fletch/data/operator` into an operator folder made earlier, and take
+`skills/fruitshell` again. `powershell.exe` alone no longer calls for `fruitshell`, which sent every PowerShell attack to
+a tree that covers one family. Name the management tools that start encoded PowerShell in your inventory, with their
+account and the machine they come from: that is what lets the new skill call them benign.
+
 ## To 0.17.2
 
 Nothing has to change. A run whose prompt outgrows the model's context window no longer ends without a report: Fletch
