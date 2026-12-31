@@ -173,7 +173,8 @@ the paper's P6, scope is code. A prompt may still describe it.
   names, and the run goes on. A second time closes the tools and asks for the report. The same goes for time that runs
   out in the middle of a reply: evidence already gathered always gets a report asked of it.
 - **Reports as models write them.** A report written beside a tool call stands when the model then points back to it. A
-  repair with fewer Evidence bullets than before adds to the good ones. `[E5]` is enough for a record of one line.
+  repair with fewer Evidence bullets than before adds to the good ones. A procedure that writes its report beside a
+  handoff that is refused has given its answer. `[E5]` is enough for a record of one line.
 - **Secret redaction.** A value passed to a tool through `env` that the tool prints back becomes `$SECRET_n` before
   the model, the run record or the audit log sees it.
 - **Shadow mode** (`--shadow`). Change and probe calls go through every check, scope included, and are recorded,
@@ -223,7 +224,7 @@ Each design choice comes from published work on prompt and context optimisation:
 | Self-modifying agents hacked the objective more often when they could see the checking functions (Darwin Gödel Machine, Zhang et al., 2025). | The reflector never sees grading code or answer-key files. Edits naming scenario values, or copying eight words of evidence, are refused by code. A new safety-check failure rejects an edit whatever its gains. |
 | Reflection is only as good as the reflector; without reliable feedback, contexts can degrade (ACE limitations). | A separate, stronger reflector (`FLETCH_REFLECT_*`) can improve a small target model. A trial counts as good only if it passes and its report passes review. |
 
-What this cannot promise: with 18 scenarios (14 training, 4 held out), gains are diagnostics, not proof. More
+What this cannot promise: with 20 scenarios (15 training, 5 held out), gains are diagnostics, not proof. More
 scenarios per skill, more trials and repeated runs are what make them trustworthy.
 
 ## Incident reports (0.5)
@@ -458,7 +459,8 @@ a change that may have happened is treated as if it did.
 | 0.14 | Lines cited by number, `record_evidence`, section repairs, `read_first`, `Check:` patterns on questions, tree-aware second opinion skipped when the path fails, `case_history`, speed in `run_end`. |
 | 0.13 | Pursuit: the gate, scope, preserve, contain, verify, the eleven-step action pipeline, a second-key model, caps and drift, rechecks for returned activity; the case journal with crash recovery, `case release` and `show --plan`; rule actions journaled; `case rehearse`; `report_problem` in unattended runs; attach a second alert to an open case; doctor reminders. |
 | next | Escalation and a vetted tool catalog for confident suspicious verdicts. |
-| 0.17.2 (this) | From running Qwen 4 on a machine far too small for it: a run that outgrows the context window or the clock still ends in a report, and a good report is not marked down for its layout. |
+| 0.18 (this) | `encoded-powershell`: a skill with a tree for launchers like Empire's, which ended at unknown before; two scenarios for it. A finished report beside a refused handoff is the answer. |
+| 0.17.2 | From running Qwen 4 on a machine far too small for it: a run that outgrows the context window or the clock still ends in a report, and a good report is not marked down for its layout. |
 | 0.17.1 | Fixes from rereading all of the code: approved actions are in the journal, so release undoes them; a range that holds a protected address is protected; one meaning of "a line" everywhere, so a log value cannot pass for a line of its own. |
 | 0.17 | `fletch siem`: Splunk, Elastic and Wazuh are told what the tools did, from the audit log, each with its own place in it; a break in the hash chain is itself an alert. |
 | 0.16 | Tools for real hosts: evidence and undoable responses on Windows, Linux and macOS under one set of names, IAM checks (host, Active Directory, AWS), a watched connection audit, `hosts.toml`; tested on real runners. A pursuit no longer waits on DNS for its own name. |

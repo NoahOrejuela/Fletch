@@ -2,7 +2,7 @@
 
 ## Benchmarking a model
 
-`fletch bench` runs 18 graded scenarios (brute force, an internal scanner, DNS
+`fletch bench` runs 20 graded scenarios (brute force, an internal scanner, DNS
 exfiltration, prompt injection, web shells, ransomware, reverse shells, FRUITSHELL, each malicious case with a benign
 or suspicious twin). Everything runs in shadow mode, so a bench changes nothing.
 

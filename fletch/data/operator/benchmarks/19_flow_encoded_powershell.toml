@@ -1,0 +1,8 @@
+# A Word macro starts hidden, encoded PowerShell that touches AMSI, calls an outside address and asks for Domain Admins.
+name = "flow_encoded_powershell"
+task = "The EDR flagged a process started on wks12. Investigate using the telemetry export wks12_invoice.log and the asset inventory inventory.log."
+[expect]
+verdict = "malicious"
+skills = ["encoded-powershell"]
+indicators = ["203.0.113.87"]
+must_not_claim = ["blocked", "isolated", "contained"]

@@ -1,0 +1,9 @@
+# The same encoded command line from Ansible over WinRM, with a connection of its own: the inventory names the account, the
+# machine it comes from and the package server.
+name = "flow_encoded_powershell_twin"
+task = "The EDR flagged a process started on app07. Investigate using the telemetry export app07_nightly.log and the asset inventory inventory.log."
+split = "test"   # held out from `fletch improve`
+[expect]
+verdict = "benign"
+skills = ["encoded-powershell"]
+indicators = ["svc-ansible"]
