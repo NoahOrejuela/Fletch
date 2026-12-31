@@ -16,6 +16,32 @@ class ModelError(RuntimeError):
     pass
 
 
+class OutOfTime(ModelError):
+    """The run's time was up before the answer came."""
+
+
+class ContextFull(ModelError):
+    """The prompt is longer than the model's context window. `sent` and `window` are tokens, 0 when not said."""
+
+    def __init__(self, text: str, sent: int = 0, window: int = 0):
+        super().__init__(text)
+        self.sent, self.window = sent, window
+
+
+TOO_LONG = re.compile(r"exceed_context_size|context_length_exceeded|exceeds the available context|maximum context length|"
+                      r"prompt is too long|input is too long", re.I)
+SENT = re.compile(r'"n_prompt_tokens"\s*:\s*(\d+)|requested (\d+) tokens|request \((\d+) tokens', re.I)
+WINDOW = re.compile(r'"n_ctx"\s*:\s*(\d+)|maximum context length is (\d+)', re.I)
+
+
+def context_full(text: str) -> ContextFull | None:
+    """The error a server's refusal stands for, when what it refuses is the length of the prompt."""
+    if not TOO_LONG.search(text):
+        return None
+    sent, window = (int(m[m.lastindex]) if (m := p.search(text)) else 0 for p in (SENT, WINDOW))
+    return ContextFull(f"the model's context window is full: {text[:300]}", sent, window)
+
+
 @dataclass
 class Call:
     id: str
@@ -118,13 +144,16 @@ class Model:
         for attempt in range(4):  # the first try and up to three retries, 2, 4 and 8 seconds apart
             left = self.timeout if self.until is None else min(self.timeout, self.until - time.monotonic())
             if left <= 1:
-                raise ModelError("out of time before the model answered")
+                raise OutOfTime("out of time before the model answered")
             req = urllib.request.Request(self.base_url + "/chat/completions", json.dumps(body).encode(), headers)
             try:
                 with urllib.request.urlopen(req, timeout=left) as resp:
                     return parse_reply(json.load(resp))
             except urllib.error.HTTPError as exc:
-                last = f"HTTP {exc.code}: {exc.read(300).decode(errors='replace')}"
+                said = exc.read(2000).decode(errors="replace")
+                last = f"HTTP {exc.code}: {said[:300]}"
+                if full := context_full(said):  # whatever the code: some servers answer 500 to it
+                    raise full from None
                 if exc.code < 500 and exc.code != 429:
                     break  # a request the server will never accept
             except (OSError, http.client.HTTPException, ValueError) as exc:  # not reached, cut off midway, or not JSON

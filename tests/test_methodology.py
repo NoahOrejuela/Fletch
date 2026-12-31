@@ -176,7 +176,7 @@ class Budget(OperatorCase):
         r = self.runner([*reads, handoff("fruitshell", REVSHELL, CONNECT, i=99), report()])
         run = r.run(TASK)
         self.assertTrue(run.wrap_up)
-        self.assertIn("15%", json.dumps(self.model.seen[17][0][-2:]))
+        self.assertIn("nearly spent", json.dumps(self.model.seen[17][0][-2:]))
         [refused] = events(run, "refused")
         self.assertIn("no more handoffs", refused["text"])
         self.assertEqual(run.skills_used(), ["triage"])

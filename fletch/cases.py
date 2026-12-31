@@ -164,9 +164,10 @@ def narrate(e: dict) -> tuple[str, str] | None:
         return "REFUSED", f"handoff {e.get('source')} -> {e.get('to')}: {_one_line(e.get('why'), 160)}"
     if k == "report_gaps":
         return "CHECK", f"report sent back to fix {len(e.get('gaps') or [])} problem(s): {_one_line('; '.join(e.get('gaps') or []), 160)}"
-    if k in ("stall", "stall_stop", "wrap_up"):
+    if k in ("stall", "stall_stop", "wrap_up", "context_full"):
         return "LIMIT", {"stall": "the stage stalled", "stall_stop": "stalled again: tools closed, report now",
-                         "wrap_up": "budget nearly spent: wrapping up"}[k]
+                         "wrap_up": "budget nearly spent: wrapping up",
+                         "context_full": "the model's context window is full: older outputs dropped"}[k]
     if k == "run_end":
         path = e.get("path") or {}
         how = ("path " + ("ok " + str(path.get("end")) if path.get("ok") else "NOT ok")) if path.get("checked") else "no tree"

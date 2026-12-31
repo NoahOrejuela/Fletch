@@ -19,9 +19,10 @@ from pathlib import Path
 
 from .audit import Audit
 from .evidence import IOC, LINE_REF, Store, numbered, split_lines
-from .model import Call, ModelError, Reply
+from .model import Call, ContextFull, ModelError, OutOfTime, Reply
 from .policy import Quiver
-from .review import (Review, agreement, confidence, gaps_note, merge_report, report_names, review, second_opinion)
+from .review import (Review, agreement, confidence, gaps_note, has_section, merge_report, read_verdict, report_names, review,
+                     second_opinion)
 from .scope import ScopeViolation
 from .skills import Skill, render
 from .tools import Registry, ToolError
@@ -32,6 +33,7 @@ WRAP_UP = 0.15  # share of steps or time left at which the run stops drawing ski
 MAX_EVIDENCE = 12
 MAX_QUOTE = 300  # a carried line is kept up to this long
 FINAL_GRACE = 120.0  # seconds the final report may take once limits are reached, at least
+CONTEXT_TRIES = 3  # times one prompt is made smaller to fit the context window
 GRACE_FACTOR = 2.0  # ... or this many times the slowest reply of the run, so a slow CPU server still gets its report out
 OMITTED = "[earlier output omitted to save context; its id still counts as evidence, or call the tool again]"
 
@@ -76,6 +78,8 @@ class Stage:
     stalled: bool = False
     repaired: bool = False  # the report review already gave this stage its one turn to fix gaps
     report: str = ""  # the report the repair turn fixes; its sections stand unless the repair rewrites them
+    context_full: int = 0  # turns whose prompt was too long for the model
+    draft: str = ""  # a whole report the model wrote beside its tool calls
     end: str = ""  # report | handoff | limit | stall | scope | error
 
 
@@ -117,24 +121,28 @@ class Run:
     prefetched: list[str] = field(default_factory=list)  # what code read before the first turn, as shown
     case: str = ""  # unattended: the case this run belongs to
     error: str = ""
+    cut_short: bool = False  # the last question to the model failed for want of time or context, not of a server
     evidence: Store = field(default_factory=Store)
 
     def skills_used(self) -> list[str]:
         return [s.skill for s in self.stages]
 
+
+def weight(m: dict) -> int:
+    return len(str(m.get("content") or "")) + len(json.dumps(m.get("tool_calls") or ""))
+
+
 def fit(messages: list[dict], budget: int, keep: int = 2) -> None:
     """Keep the stage's conversation inside `budget` characters by replacing the oldest outputs with a note. The
     records stay in the evidence store, so their ids still count."""
-    def size(m):
-        return len(str(m.get("content") or "")) + len(json.dumps(m.get("tool_calls") or ""))
-    total = sum(map(size, messages))
+    total = sum(map(weight, messages))
     if total <= budget:
         return
     results = [i for i, m in enumerate(messages) if m["role"] == "tool" and m["content"] != OMITTED]
-    for i in results[:-keep]:
+    for i in results[:len(results) - keep]:
         if total <= int(budget * 0.7):  # trim with headroom so the next turns only append (server prefix reuse)
             break
-        total -= size(messages[i]) - len(OMITTED)
+        total -= weight(messages[i]) - len(OMITTED)
         messages[i] = {**messages[i], "content": OMITTED}
 
 
@@ -262,29 +270,59 @@ class Runner:
 
     # -- talking to the model --------------------------------------------------------------------------------------
     def ask(self, run: Run, messages: list[dict], tools, until: float) -> Reply | None:
+        """The model's reply, or None: then run.error says why and run.cut_short whether a last report is still worth
+        asking for (time or context ran out, not the server)."""
         fit(messages, self.budget)
         self.model.until = until
-        started = time.monotonic()
-        try:
-            reply = self.model.chat(messages, tools)
-        except ModelError as exc:
-            run.error = str(exc)
-            return None
+        for attempt in range(CONTEXT_TRIES):
+            started = time.monotonic()
+            try:
+                reply = self.model.chat(messages, tools)
+                break
+            except ContextFull as exc:
+                run.stages[-1].context_full += attempt == 0
+                again = tools is not None and run.stages[-1].context_full > 1  # it filled up once more: time to conclude
+                if again or attempt == CONTEXT_TRIES - 1 or not self.make_room(messages, exc, tools is not None):
+                    run.error, run.cut_short = str(exc), again
+                    return None
+            except ModelError as exc:
+                run.error, run.cut_short = str(exc), isinstance(exc, OutOfTime)
+                self.slowest = max(self.slowest, time.monotonic() - started)  # at least this slow
+                return None
         self.slowest = max(self.slowest, time.monotonic() - started)
         run.model_seconds += time.monotonic() - started
         run.tokens_out += reply.tokens_out
         run.largest_prompt = max(run.largest_prompt, reply.tokens_in)
         return reply
 
+    def make_room(self, messages: list[dict], full: ContextFull, tell: bool) -> bool:
+        """Drop the oldest outputs until the prompt fits the window the server really has, with room for a reply, and keep
+        to that size from here on. The records stay in the evidence store. False when nothing can be dropped."""
+        before = sum(map(weight, messages))
+        share = 0.7 * full.window / full.sent if full.window and full.sent else 0.6
+        self.budget = int(before * min(share, 0.8))
+        self.shown = min(self.shown, max(2000, self.budget // 6))
+        fit(messages, self.budget, keep=0)
+        after = sum(map(weight, messages))
+        self.log("context_full", sent=full.sent, window=full.window, chars_before=before, chars_after=after)
+        if after >= before:
+            return False
+        if tell:
+            messages.append({"role": "user", "content": "[harness] The context window was full, so older outputs above were "
+                             "dropped. Lines you already know still count when you cite them (E1:L4). Do not read the same "
+                             "things again: gather only what your report still needs, then write it."})
+        return True
+
     def maybe_wrap_up(self, run: Run, messages: list[dict], deadline: float) -> None:
         t = self.temperament
         low_steps = self.steps_left <= max(1, math.ceil(WRAP_UP * t.max_steps))
-        low_time = deadline - time.monotonic() <= WRAP_UP * t.max_seconds
+        # a slow model needs time for the report itself, and perhaps for one repair of it
+        low_time = deadline - time.monotonic() <= max(WRAP_UP * t.max_seconds, GRACE_FACTOR * self.slowest)
         if run.wrap_up or not (low_steps or low_time):
             return
         run.wrap_up = True
         self.log("wrap_up", steps_left=self.steps_left, seconds_left=round(deadline - time.monotonic()))
-        messages.append({"role": "user", "content": "[harness] About 15% of this run's budget is left. No more "
+        messages.append({"role": "user", "content": "[harness] This run's budget is nearly spent. No more "
                          "handoffs: gather only what your report still needs, then write it."})
 
     def read_first(self, run: Run, task: str) -> None:
@@ -373,6 +411,8 @@ class Runner:
         fails = 0  # calls in a row that got nothing
         while self.steps_left > 0 and time.monotonic() < deadline:
             reply = self.ask(run, messages, tools, deadline)
+            if reply is None and run.cut_short:
+                break
             if reply is None:
                 stage.end, run.final = "error", stage.report  # one waiting for its repair is kept, unverified
                 return None
@@ -384,6 +424,8 @@ class Runner:
                     return None
                 messages.append({"role": "user", "content": note})
                 continue
+            if read_verdict(reply.text) and has_section(reply.text, "Evidence"):
+                stage.draft = reply.text.strip()  # a whole report beside its calls: "the report above" may point back to it
             if reply.text.strip():  # what the model said beside its calls: logged as its words, never as fact
                 stage.events.append({"kind": "text", "text": reply.text.strip()[:2000]})
                 self.log("intent", skill=skill.name, text=reply.text.strip()[:500])
@@ -429,7 +471,10 @@ class Runner:
         if not text:
             stage.events.append({"kind": "bad", "text": "empty reply"})
             return "[harness] Your reply was empty. Call a tool, hand off, or write your final report."
-        text = merge_report(stage.report, text, report_names(skill))
+        standing = stage.report or stage.draft
+        if standing and not any(has_section(text, n) for n in report_names(skill)):
+            text = standing  # "the report above is complete" is not a report: the one it points to is
+        text = merge_report(stage.report, text, report_names(skill), run.evidence)
         gaps = review(text, skill, run.evidence, run.task).all_gaps + self.skipped_skills(run, skill)
         if not gaps or stage.repaired or self.steps_left <= 0 or time.monotonic() >= deadline:
             run.final, stage.end = text, "report"
@@ -444,9 +489,10 @@ class Runner:
         waiting for a repair still stands."""
         stage.end = end
         messages.append({"role": "user", "content": f"[harness] {why}"})
+        run.error, run.cut_short = "", False
         reply = self.ask(run, messages, None, time.monotonic() + max(FINAL_GRACE, GRACE_FACTOR * self.slowest))
         text = reply.text.strip() if reply else ""
-        run.final = merge_report(stage.report, text, report_names(skill)) if text else stage.report
+        run.final = merge_report(stage.report, text, report_names(skill), run.evidence) if text else stage.report or stage.draft
 
     # -- the run -------------------------------------------------------------------------------------------------
     def run(self, task: str) -> Run:
